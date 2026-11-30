@@ -39,7 +39,7 @@ export function useRoleManagement() {
     );
   }, []);
   const handleSave = useCallback(async () => {
-    if (!selected || !pickedRole) return;
+    if (!selected || !roles.some((role) => role.role_id === pickedRole)) return;
     if (pickedRole === (selected.role_id ?? null)) {
       errorToast("No change — same role is already assigned");
       return;
@@ -47,7 +47,7 @@ export function useRoleManagement() {
     setSaving(true);
     try {
       await apiClient.put(`/employees/${selected.employee_id}/role`, { roleId: pickedRole });
-      successToast(`System role updated for ${selected.first_name} ${selected.last_name}`);
+      successToast(`Role assigned to ${selected.first_name} ${selected.last_name}`);
       await loadEmployees();
       setSelected((prev) => ({ ...prev, role_id: pickedRole }));
     } catch (err) {
@@ -55,7 +55,7 @@ export function useRoleManagement() {
     } finally {
       setSaving(false);
     }
-  }, [selected, pickedRole, loadEmployees]);
+  }, [selected, pickedRole, roles, loadEmployees]);
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
     return employees.filter((e) => {

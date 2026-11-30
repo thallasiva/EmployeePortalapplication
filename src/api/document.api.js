@@ -6,6 +6,12 @@ export const getMyJoiningDocs = () =>
 
 export const listDocuments = (params) =>
   apiClient.get("/documents", { params }).then(unwrapList);
+export const listCompanyDocuments = (params) =>
+  apiClient.get("/documents/library", { params }).then(unwrapList);
+export const uploadCompanyDocument = (formData) =>
+  apiClient.post("/documents/library", formData, {
+    headers: { "Content-Type": "multipart/form-data" },
+  }).then(unwrap);
 
 export const getMyDocuments = (params) =>
   apiClient.get("/documents/me", { params }).then(unwrapList);

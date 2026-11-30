@@ -137,17 +137,60 @@ test('fallback questions avoid using technologies marked for recruiter review', 
   assert.doesNotMatch(question.question, /Unknown Data Platform/);
 });
 
-test('fallback ends rather than inventing questions when all remaining skills need review', () => {
+test('fallback continues with a general question when all remaining skills need review', () => {
   const state = {
     transcript: [{ question: { skill: '' } }, { question: { skill: '' } }],
     skillPlan: {
       skills: [{ name: 'Unfamiliar Platform', reviewRequired: true }],
     },
   };
-  assert.equal(fallbackQuestionOrEnd(state).nextAction, 'END_INTERVIEW');
+  const question = fallbackQuestionOrEnd(state);
+  assert.equal(question.id, 3);
+  assert.equal(question.reviewRequired, true);
+  assert.equal(question.skill, '');
 });
 
-test('adaptive generation retries a semantic duplicate and releases only the audited question', async (t) => {
+test('a Service Now interview uses distinct technical fallback questions from Q3 through Q8', () => {
+  const state = { profile: { jobTitle: 'Service Now Developer', resumeSkills: ['Flow Designer'] }, transcript: [], questionCount: 8 };
+  for (let id = 1; id <= state.questionCount; id += 1) {
+    const question = fallbackQuestionOrEnd(state);
+    assert.equal(question.id, id);
+    if (id === 2) assert.match(question.question, /Flow Designer/);
+    if (id >= 3) {
+      assert.equal(question.skill, 'ServiceNow');
+      assert.equal(question.reviewRequired, true);
+      assert.match(question.question, /ServiceNow/i);
+    }
+    state.transcript.push({ question, answer: 'Sample candidate answer' });
+  }
+  assert.equal(new Set(state.transcript.map(({ question }) => question.question)).size, 8);
+  assert.deepEqual(state.transcript.map(({ question }) => question.stage), [
+    'introduction', 'resume_validation', 'core_concept', 'technical_comparison',
+    'implementation', 'coding_configuration', 'troubleshooting', 'advanced_technical',
+  ]);
+  assert.equal(state.transcript[5].question.type, 'practical');
+  assert.match(state.transcript[6].question.question, /question 5/);
+  assert.match(state.transcript[7].question.question, /question 5/);
+});
+
+test('two unanswered questions produce a third fallback and leave enough prompts for a full interview', () => {
+  const state = { questionCount: 20, transcript: [] };
+  const prompts = new Set();
+  for (let id = 1; id <= state.questionCount; id += 1) {
+    const question = fallbackQuestionOrEnd(state);
+    assert.equal(question.id, id);
+    assert.ok(question.question);
+    assert.equal(question.reviewRequired, true);
+    prompts.add(question.question);
+    state.transcript.push({
+      question,
+      answer: id === 1 ? '(auto-skipped — no response)' : '(skipped — question time expired)',
+    });
+  }
+  assert.equal(prompts.size, state.questionCount);
+});
+
+test('eight-question generation rejects the wrong format and releases only an audited core concept', async (t) => {
   const previousKey = process.env.OPENAI_API_KEY;
   process.env.OPENAI_API_KEY = 'test-key';
   t.after(() => {
@@ -156,10 +199,11 @@ test('adaptive generation retries a semantic duplicate and releases only the aud
   });
   const rubric = 'Explains how to verify the scope of a permission change';
   const proposal = {
-    nextAction: 'ASK_QUESTION', skill: 'Unity Catalog', stage: 'scenario',
-    type: 'scenario', difficulty: 'fundamental', expectedEvidence: [rubric, 'Invented criterion'],
+    nextAction: 'ASK_QUESTION', skill: 'Unity Catalog', stage: 'technical',
+    type: 'conceptual', difficulty: 'fundamental', expectedEvidence: [rubric, 'Invented criterion'],
   };
   const replies = [
+    { ...proposal, type: 'scenario', question: 'How would you investigate a failed permissions change?' },
     { ...proposal, question: 'How would you make sure a shared catalog stays safe?' },
     { verdict: 'duplicate' },
     { ...proposal, question: 'How would you verify that revoking a grant left unrelated teams unaffected?' },
@@ -170,6 +214,7 @@ test('adaptive generation retries a semantic duplicate and releases only the aud
     choices: [{ message: { content: JSON.stringify(replies.shift()) } }],
   }));
   const question = await generateNextQuestion({
+    questionCount: 8,
     profile: { jobDescription: 'Administer Databricks Unity Catalog.' },
     skillPlan: { skills: [{ name: 'Databricks Unity Catalog', aliases: ['Unity Catalog'], rubric: [rubric] }] },
     transcript: [
@@ -177,7 +222,8 @@ test('adaptive generation retries a semantic duplicate and releases only the aud
       { question: { question: 'Tell me about your project responsibilities.', difficulty: 'proficient' }, evaluation: { score: 9 } },
     ],
   });
-  assert.equal(mock.mock.callCount(), 4);
+  assert.equal(mock.mock.callCount(), 5);
+  assert.equal(question.stage, 'core_concept');
   assert.match(question.question, /revoking a grant/);
   assert.equal(question.skill, 'Databricks Unity Catalog');
   assert.equal(question.difficulty, 'advanced');

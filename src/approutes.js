@@ -7,7 +7,8 @@ import {
 "react-router-dom";
 import LazyPage from "./routes/LazyPage";
 import PerformanceDemoRoute from "./routes/PerformanceDemoRoute";
-import { getStoredUser, getHomePath, isAdmin, isEmployee, isReportingManager, isRecruitmentRole, canViewTeamOverview } from "./data/auth";
+import { getStoredUser, getHomePath, isAdmin, isEmployee, isReportingManager, isRecruitmentRole, canViewTeamOverview, isPlatformSuperAdmin } from "./data/auth";
+const PlatformAdmin = lazy(() => import("./pages/platform/PlatformAdmin"));
 const Layout = lazy(() => import("./component/layout"));
 const AdminRoutes = lazy(() => import("./routes/AdminRoutes"));
 const EmployeeRoutes = lazy(() => import("./routes/EmployeeRoutes"));
@@ -49,6 +50,9 @@ const AppRoutes = () =>
       {/* AI Interview — public, no auth required */}
       <Route path="/ai-interview/:token" element={<LazyPage label="Loading interview..."><TakeInterview /></LazyPage>} />
       <Route path="/performance-showcase" element={<PerformanceDemoRoute />} />
+      <Route path="/platform/*" element={isPlatformSuperAdmin(user)
+        ? <LazyPage label="Loading platform dashboard…"><PlatformAdmin /></LazyPage>
+        : <Navigate to={getHomePath(user)} replace />} />
       {}
       <Route
         path="/dashboard/*"

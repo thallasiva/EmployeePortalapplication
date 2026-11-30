@@ -3,8 +3,10 @@ import { Building2, Plus, RefreshCw, Save } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { createCompany, listCompanies, listCompanyModules, updateCompany, updateCompanyModules } from '../../api/company.api';
 import { getErrorMessage } from '../../api/client';
+import { getStoredUser } from '../../data/auth';
 
 const EMPTY = {
+  company_code: '',
   company_name: '',
   address: '',
   email: '',
@@ -18,6 +20,12 @@ const EMPTY = {
 const fieldClass = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100';
 
 export default function Company() {
+  const user = getStoredUser();
+  const canCreate = Array.isArray(user?.roleKeys)
+    ? user.roleKeys.includes('SUPER_ADMIN')
+    : Array.isArray(user?.roles)
+      ? user.roles.some((role) => role.roleKey === 'SUPER_ADMIN')
+      : Number(user?.roleId) === 1;
   const [companies, setCompanies] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [form, setForm] = useState(EMPTY);
@@ -45,6 +53,7 @@ export default function Company() {
   useEffect(() => { load(); }, [load]);
 
   useEffect(() => {
+    if (selectedId == null) return;
     const selected = companies.find((company) => Number(company.company_id) === Number(selectedId));
     setForm(selected ? { ...EMPTY, ...selected } : EMPTY);
     setEditing(false);
@@ -70,7 +79,7 @@ export default function Company() {
     setSaving(true);
     try {
       const payload = {
-        ...form,
+        company_code: form.company_code.trim() || undefined,
         company_name: form.company_name.trim(),
         email: form.email.trim() || null,
         address: form.address.trim() || null,
@@ -78,6 +87,7 @@ export default function Company() {
         country: form.country.trim() || null,
         timezone: form.timezone.trim() || null,
         currency: form.currency.trim().toUpperCase(),
+        status: form.status,
       };
       const saved = selectedId
         ? await updateCompany(selectedId, payload)
@@ -124,9 +134,9 @@ export default function Company() {
             <button type="button" onClick={load} className="inline-flex items-center gap-2 rounded-lg border bg-white px-3 py-2 text-sm text-slate-700">
               <RefreshCw size={15} /> Refresh
             </button>
-            <button type="button" onClick={startNew} className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-3 py-2 text-sm font-medium text-white hover:bg-orange-700">
+            {canCreate && <button type="button" onClick={startNew} className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-3 py-2 text-sm font-medium text-white hover:bg-orange-700">
               <Plus size={16} /> Add company
-            </button>
+            </button>}
           </div>
         </header>
 
@@ -175,20 +185,27 @@ export default function Company() {
                 <section className="mt-6 border-t pt-5">
                   <div className="mb-3 flex items-center justify-between gap-3">
                     <div><h3 className="font-semibold  text-[#e87500]">Enabled modules</h3><p className="text-xs text-slate-500">Disabled modules are blocked by the Express API for company users.</p></div>
-                    <button type="button" onClick={saveModules} disabled={savingModules || !moduleRows.length} className="rounded-lg bg-orange-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">{savingModules ? 'Saving…' : 'Save modules'}</button>
+                    {canCreate && <button type="button" onClick={saveModules} disabled={savingModules || !moduleRows.length} className="rounded-lg bg-orange-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">{savingModules ? 'Saving…' : 'Save modules'}</button>}
                   </div>
+                  {canCreate && moduleRows.length > 0 && <div className="mb-3 flex gap-2">
+                    <button type="button" className="rounded-md border px-2 py-1 text-sm" onClick={() => setModuleRows((rows) => rows.map((row) => ({ ...row, enabled: 1 })))}>Select all</button>
+                    <button type="button" className="rounded-md border px-2 py-1 text-sm" onClick={() => setModuleRows((rows) => rows.map((row) => ({ ...row, enabled: 0 })))}>Deselect all</button>
+                  </div>}
                   <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                    {moduleRows.map((item) => <label key={item.module_key} className="flex items-center gap-2 rounded-lg border p-3 text-sm capitalize text-slate-700"><input type="checkbox" checked={Boolean(Number(item.enabled))} onChange={(event) => setModuleRows((rows) => rows.map((row) => row.module_key === item.module_key ? { ...row, enabled: event.target.checked ? 1 : 0 } : row))} />{item.module_key.replace(/_/g, ' ')}</label>)}
+                    {moduleRows.map((item) => <label key={item.module_key} className="flex items-center gap-2 rounded-lg border p-3 text-sm capitalize text-slate-700"><input type="checkbox" disabled={!canCreate || savingModules} checked={Boolean(Number(item.enabled))} onChange={(event) => setModuleRows((rows) => rows.map((row) => row.module_key === item.module_key ? { ...row, enabled: event.target.checked ? 1 : 0 } : row))} />{item.module_key.replace(/_/g, ' ')}</label>)}
                   </div>
                 </section>
               </>
-            ) : (
+            ) : editing ? (
               <form onSubmit={save} className="space-y-4">
                 <div>
                   <h2 className="text-lg font-semibold  text-[#e87500]">{selectedId ? 'Edit company' : 'Create company'}</h2>
                   <p className="text-sm text-slate-500">Timezone and currency are defaults for dates and payroll configuration.</p>
                 </div>
                 <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="text-sm font-medium text-slate-700">Company code
+                    <input required={!selectedId} name="company_code" value={form.company_code || ''} onChange={change} className={fieldClass} maxLength={32} />
+                  </label>
                   <label className="text-sm font-medium text-slate-700">Company name *
                     <input required name="company_name" value={form.company_name || ''} onChange={change} className={fieldClass} maxLength={150} />
                   </label>
@@ -224,7 +241,7 @@ export default function Company() {
                   </button>
                 </div>
               </form>
-            )}
+            ) : <p className="text-sm text-slate-500">{loading ? 'Loading company…' : 'No company selected.'}</p>}
           </main>
         </div>
       </div>

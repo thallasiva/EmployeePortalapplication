@@ -1,6 +1,10 @@
 import apiClient, { unwrap, unwrapList, getErrorMessage } from "./client";
 export const listRecruiters = () =>
-apiClient.get("/recruitment/recruiters").then((r) => r.data?.data ?? []);
+  apiClient.get("/recruitment/recruiters").then(response => (response.data?.data ?? []).map(recruiter => {
+    const name = [recruiter.name, [recruiter.first_name, recruiter.last_name].filter(Boolean).join(" ")]
+      .find(value => typeof value === "string" && value.trim() && !/^\d+$/.test(value.trim()));
+    return { ...recruiter, name: name?.trim() || recruiter.email || "Unnamed recruiter" };
+  }));
 export const listJobs = (params) =>
 apiClient.get("/recruitment/jobs", { params }).then(unwrapList);
 export const getJob = (id) =>
@@ -108,14 +112,35 @@ export const computeResumeMatch = (candidateId, jobReqId) =>
 apiClient.post(`/recruitment/resume-match/candidate/${candidateId}/job/${jobReqId}`).then(unwrap);
 export const listMatchesByJob = (jobReqId) =>
 apiClient.get(`/recruitment/resume-match/job/${jobReqId}`).then((r) => r.data?.data ?? []);
+const bulkResumePath = "/recruitment/bulk-resumes";
+export const listBulkResumeBatches = () => apiClient.get(bulkResumePath).then(unwrap);
+export const createBulkResumeBatch = (jobId, count) => apiClient.post(bulkResumePath, { jobId, count }).then(unwrap);
+export const getBulkResumeResults = (batchId, page, filter) =>
+  apiClient.get(`${bulkResumePath}/${batchId}`, { params: { page, filter } }).then(unwrap);
+export const getBulkResumeManifest = (batchId) => apiClient.get(`${bulkResumePath}/${batchId}/manifest`).then(unwrap);
+export const uploadBulkResume = (batchId, slot, file) => {
+  const data = new FormData();
+  data.append("resume", file);
+  return apiClient.put(`${bulkResumePath}/${batchId}/files/${slot}`, data, {
+    headers: { "Content-Type": "multipart/form-data" },
+  }).then(unwrap);
+};
+export const reviewBulkResume = (batchId, slot, decision) =>
+  apiClient.patch(`${bulkResumePath}/${batchId}/files/${slot}`, { decision }).then(unwrap);
+export const retryBulkResume = (batchId, slot) =>
+  apiClient.post(`${bulkResumePath}/${batchId}/files/${slot}/retry`).then(unwrap);
 export { getErrorMessage };
 // ── AI Interview ──────────────────────────────────────────────────────────────
 export const createAIInterview = (payload) =>
   apiClient.post("/recruitment/ai-interviews", payload).then(unwrap);
+export const getPhoneInterviewReadiness = () =>
+  apiClient.get("/recruitment/ai-interviews/phone-readiness").then(unwrap);
 export const listAIInterviews = (params = {}) =>
   apiClient.get("/recruitment/ai-interviews", { params }).then(unwrapList);
 export const getAIInterviewReport = (sessionId) =>
   apiClient.get(`/recruitment/ai-interviews/report/${sessionId}`).then(unwrap);
+export const approveAIInterviewIdentity = (sessionId) =>
+  apiClient.post(`/recruitment/ai-interviews/${sessionId}/identity-review/approve`).then(unwrap);
 // Public (no auth) — candidate-facing
 export const getAIInterviewSession = (token) =>
   apiClient.get(`/recruitment/public/ai-interview/${token}`).then(unwrap);
@@ -123,6 +148,10 @@ export const sendAIInterviewOtp = (token) =>
   apiClient.post(`/recruitment/public/ai-interview/${token}/otp`).then(unwrap);
 export const verifyAIInterviewOtp = (token, code) =>
   apiClient.post(`/recruitment/public/ai-interview/${token}/verify-otp`, { code }).then(unwrap);
+export const requestAIInterviewIdentityReview = (token) =>
+  apiClient.post(`/recruitment/public/ai-interview/${token}/identity-review`).then(unwrap);
+export const updateAIInterviewOnlineIdentity = (token, action, consent) =>
+  apiClient.post(`/recruitment/public/ai-interview/${token}/online-identity`, { action, consent }).then(unwrap);
 export const startAIInterview = (token) =>
   apiClient.post(`/recruitment/public/ai-interview/${token}/start`).then(unwrap);
 export const answerAIInterview = (token, answer, questionId) =>

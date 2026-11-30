@@ -1,4 +1,4 @@
-const { callProcedure } = require('../config/db');
+const { callProcedure, query } = require('../config/db');
 class OrgHierarchyService {
   async getDashboardStats() {
     const results = await callProcedure('sp_org_dashboard_stats()');
@@ -101,7 +101,33 @@ class OrgHierarchyService {
   }
   async getManagers() {
     const results = await callProcedure('sp_get_managers_list()');
-    return results[0] ?? [];
+    const existing = results[0] ?? [];
+    const byId = new Map(existing.map((row) => [Number(row.employee_id), row]));
+    const rows = await query(
+      `SELECT e.employee_id, CONCAT_WS(' ', e.first_name, e.last_name) AS full_name,
+              COALESCE(designation.designation_name, e.emp_job_title) AS designation_name,
+              d.department_name, e.department_id, e.employee_status,
+              o.office_id AS branch_id, o.office_name AS branch_name
+         FROM employees e
+         LEFT JOIN departments d ON d.department_id = e.department_id
+         LEFT JOIN designations designation ON designation.designation_id = e.designation_id
+         LEFT JOIN offices o ON o.office_id = e.office_id AND o.company_id = COALESCE(e.company_id, d.company_id)
+        WHERE e.employee_id IN (?) OR (
+          e.employee_status = 'Active' AND EXISTS (
+            SELECT 1 FROM users u
+            JOIN user_roles assignment ON assignment.user_id = u.user_id AND assignment.is_active = 1
+            JOIN roles role ON role.role_id = assignment.role_id
+            WHERE u.employee_id = e.employee_id
+              AND (role.role_key = 'REPORTING_MANAGER' OR role.role_name = 'Reporting Manager')
+          )
+        )
+        ORDER BY full_name, e.employee_id`, [existing.length ? [...byId.keys()] : [0]]
+    );
+    return rows.map((row) => ({
+      ...row,
+      ...byId.get(Number(row.employee_id)),
+      team_count: byId.get(Number(row.employee_id))?.team_count ?? 0,
+    }));
   }
   async getManagerDetails(managerId) {
     const results = await callProcedure('sp_get_manager_details(?)', [managerId]);

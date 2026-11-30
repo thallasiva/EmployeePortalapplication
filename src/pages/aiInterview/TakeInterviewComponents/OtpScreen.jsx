@@ -14,6 +14,7 @@ function OtpScreen({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [resent, setResent] = useState(false);
+  const [resending, setResending] = useState(false);
   const [devHint, setDevHint] = useState(devCode || "");
   // Dev-mode convenience: when SMTP is not configured the backend returns the
   // code so local testing isn't blocked. Prefill it so it can be verified in one click.
@@ -125,10 +126,14 @@ function OtpScreen({
         padding: "13px 0",
         fontSize: 15
       }}>{busy ? "Verifying…" : "Verify OTP"}</button>
-        <button onClick={async () => {
-        if (resent || busy) return;
+        <button disabled={resent || busy || resending} onClick={async () => {
+        setResending(true);
         try {
           const r = await sendAIInterviewOtp(token);
+          if (r?.recentlyRequested) {
+            setErr("A code was recently requested. Use that code or retry in 30 seconds.");
+            return;
+          }
           if (r?.devMode && r?.devCode) {
             setDevHint(r.devCode);
             setOtp(String(r.devCode).slice(0, 6));
@@ -140,6 +145,8 @@ function OtpScreen({
           setTimeout(() => setResent(false), 30000);
         } catch (error) {
           setErr(error?.response?.data?.message || "Could not resend code");
+        } finally {
+          setResending(false);
         }
       }} style={{
         background: "none",

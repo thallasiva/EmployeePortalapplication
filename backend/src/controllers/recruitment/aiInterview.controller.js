@@ -1,6 +1,9 @@
 'use strict';
 const asyncHandler   = require('express-async-handler');
 const aiSvc          = require('../../services/recruitment/aiInterview.service');
+const digioIdentity  = require('../../services/recruitment/digioIdentity.service');
+const phoneInterview = require('../../services/recruitment/phoneInterview.service');
+const { hasScopeAccess, isGlobalAccess } = require('../../utils/accessScope');
 const { callProcedure, query } = require('../../config/db');
 const ApiResponse    = require('../../utils/ApiResponse');
 const { sendMailNow } = require('../../services/email.service');
@@ -87,7 +90,28 @@ async function sendAIInterviewInvite({ candidateEmail, candidateName, jobTitle, 
 }
 // ── POST /ai-interviews  — recruiter creates session ──────────────────────
 const create = asyncHandler(async (req, res) => {
-  const { candidateId, jobReqId, durationMinutes, questionCount, interviewMode, quickResponseTimeoutSeconds, followUpLimit } = req.body;
+  const { candidateId, jobReqId, durationMinutes, questionCount, interviewMode, quickResponseTimeoutSeconds, followUpLimit, identityVerificationRequired = false, deliveryMethod = 'email', scheduledAt } = req.body;
+  if (!['email', 'phone'].includes(deliveryMethod)) {
+    return res.status(400).json({ success: false, message: 'Select email or phone delivery' });
+  }
+  let phone;
+  if (deliveryMethod === 'phone') {
+    if (!phoneInterview.getConfig()) return res.status(503).json({ success: false, message: 'Phone interview calling has not been configured.' });
+    const date = new Date(scheduledAt);
+    if (typeof scheduledAt !== 'string' || !scheduledAt.endsWith('Z') ||
+      !Number.isFinite(date.getTime()) || date.getTime() < Date.now() - 60000 ||
+      date.getTime() > Date.now() + 30 * 24 * 60 * 60 * 1000) {
+      return res.status(400).json({ success: false, message: 'Schedule the call within the next 30 days.' });
+    }
+    const duration = Number(durationMinutes ?? 30);
+    if (!Number.isInteger(duration) || duration < 10 || duration > 60 || identityVerificationRequired || !req.user.employeeId) {
+      return res.status(400).json({ success: false, message: 'Phone interviews require a duration of 10–60 minutes and use spoken consent. Choose an email interview for identity verification.' });
+    }
+    phone = { scheduledAt: date };
+  }
+  if (typeof identityVerificationRequired !== 'boolean') {
+    return res.status(400).json({ success: false, message: 'Identity verification required must be true or false' });
+  }
   if (!candidateId || !jobReqId) {
     return res.status(400).json({ success: false, message: 'candidateId and jobReqId are required' });
   }
@@ -95,9 +119,9 @@ const create = asyncHandler(async (req, res) => {
   if (!Number.isInteger(requestedQuestionCount) || requestedQuestionCount < 3 || requestedQuestionCount > 20) {
     return res.status(400).json({ success: false, message: 'questionCount must be an integer between 3 and 20' });
   }
-  const requestedQuickTimeout = quickResponseTimeoutSeconds == null ? 20 : Number(quickResponseTimeoutSeconds);
-  if (![0, 20, 30, 45, 60, 90, 120].includes(requestedQuickTimeout)) {
-    return res.status(400).json({ success: false, message: 'quickResponseTimeoutSeconds must be 0, 20, 30, 45, 60, 90, or 120' });
+  const requestedQuickTimeout = quickResponseTimeoutSeconds == null ? 10 : Number(quickResponseTimeoutSeconds);
+  if (![0, 10, 20, 30, 45, 60, 90, 120].includes(requestedQuickTimeout)) {
+    return res.status(400).json({ success: false, message: 'quickResponseTimeoutSeconds must be 0, 10, 20, 30, 45, 60, 90, or 120' });
   }
   const requestedFollowUpLimit = followUpLimit == null ? 2 : Number(followUpLimit);
   if (!Number.isInteger(requestedFollowUpLimit) || requestedFollowUpLimit < 0 || requestedFollowUpLimit > 5) {
@@ -110,6 +134,25 @@ const create = asyncHandler(async (req, res) => {
   const job = (jRes[0] ?? [])[0];
   if (!candidate) return res.status(404).json({ success: false, message: 'Candidate not found' });
   if (!job)       return res.status(404).json({ success: false, message: 'Job not found' });
+  if (phone) {
+    const [target] = await query(`SELECT e.company_id, e.office_id AS branch_id, e.department_id, o.region_id,
+      EXISTS (SELECT 1 FROM rec_job_recruiters jr WHERE jr.job_req_id = j.job_req_id AND jr.recruiter_id = ?) AS assigned
+      FROM rec_job_requests j
+      JOIN users creator ON creator.user_id = j.created_by
+      JOIN employees e ON e.employee_id = creator.employee_id
+      LEFT JOIN offices o ON o.office_id = e.office_id
+      WHERE j.job_req_id = ?`, [req.user.employeeId, Number(jobReqId)]);
+    const isRecruiter = req.user.roleKeys?.includes('RECRUITER') || Number(req.user.roleId) === 5;
+    const sameCompany = target && Number(target.company_id) === Number(req.user.companyId);
+    const allowed = target && (isGlobalAccess(req.user) || (sameCompany && (isRecruiter
+      ? Boolean(target.assigned) || Number(candidate.recruiter_id) === Number(req.user.employeeId)
+      : !req.user.enterpriseRbac || hasScopeAccess(req.user, target))));
+    if (!allowed || Number(candidate.job_req_id) !== Number(jobReqId)) {
+      return res.status(404).json({ success: false, message: 'The candidate is unavailable for this job.' });
+    }
+    phone.number = phoneInterview.candidateNumber(candidate.mobile || candidate.phone || candidate.candidate_mobile);
+    if (!phone.number) return res.status(400).json({ success: false, message: 'Save a valid candidate mobile number with its country code before scheduling.' });
+  }
   const resumeContext = await getCandidateResumeContext(Number(candidateId));
   // Store interview context only. The engine generates one question after
   // each response; candidates never receive a pre-generated question list.
@@ -126,7 +169,7 @@ const create = asyncHandler(async (req, res) => {
     relevantExperience: candidate.relevant_experience || '',
     resume: [...new Set([candidate.resume_text, resumeContext.text, candidate.resume_summary].filter(Boolean))].join('\n\n'),
   };
-  const { token, expiresAt, skillPlan } = await aiSvc.createAdaptiveSession({
+  const { token, expiresAt, skillPlan, sessionId } = await aiSvc.createAdaptiveSession({
     candidateId:    Number(candidateId),
     jobReqId:       Number(jobReqId),
     recruiterId:    req.user.employeeId,
@@ -137,10 +180,15 @@ const create = asyncHandler(async (req, res) => {
     durationMinutes: Number(durationMinutes) || 30,
     questionCount: requestedQuestionCount,
     quickResponseTimeoutSeconds: requestedQuickTimeout,
+    identityVerificationRequired,
     followUpLimit: requestedFollowUpLimit,
     interviewMode: ['screening', 'balanced', 'deep_dive'].includes(interviewMode) ? interviewMode : 'balanced',
     expiresHours:   48,
+    phone,
   });
+  if (phone) {
+    return new ApiResponse(201, { sessionId, deliveryMethod, scheduledAt: phone.scheduledAt }, 'Phone interview scheduled').send(res);
+  }
   // Send email invite without blocking session creation when SMTP is unavailable.
   let inviteEmail = { sent: false, error: 'SMTP not configured' };
   try {
@@ -177,8 +225,13 @@ const create = asyncHandler(async (req, res) => {
 });
 // ── GET /ai-interviews  — recruiter lists sessions ─────────────────────────
 const list = asyncHandler(async (req, res) => {
+  const { deliveryMethod } = req.query;
+  if (deliveryMethod !== undefined && !['email', 'phone'].includes(deliveryMethod)) {
+    return res.status(400).json({ success: false, message: 'Select email or phone delivery' });
+  }
   const sessions = await aiSvc.listByRecruiter({
     recruiterId: req.user.employeeId,
+    deliveryMethod,
     limit:  Number(req.query.limit)  || 20,
     offset: Number(req.query.offset) || 0,
   });
@@ -187,15 +240,19 @@ const list = asyncHandler(async (req, res) => {
 // ── GET /ai-interviews/report/:id  — recruiter views report ───────────────
 const getReport = asyncHandler(async (req, res) => {
   const report = await aiSvc.getReport(Number(req.params.id));
-  if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
+  if (!report || (report.phone_status && Number(report.recruiter_id) !== Number(req.user.employeeId))) {
+    return res.status(404).json({ success: false, message: 'Report not found' });
+  }
   // Parse stored JSON blobs
   let answers = [];
   let evaluation = {};
   try {
-    const parsedAnswers = JSON.parse(report.answers_json || '[]');
+    const parsedAnswers = typeof report.answers_json === 'string' ? JSON.parse(report.answers_json) : report.answers_json;
     if (Array.isArray(parsedAnswers)) answers = parsedAnswers;
   } catch {}
-  try { evaluation = JSON.parse(report.evaluation_json || '{}'); } catch {}
+  try {
+    evaluation = (typeof report.evaluation_json === 'string' ? JSON.parse(report.evaluation_json) : report.evaluation_json) || {};
+  } catch {}
   const sessionState = aiSvc.parseState(report.questions_json);
   if (!answers.length && Array.isArray(sessionState.transcript)) {
     answers = sessionState.transcript;
@@ -224,6 +281,7 @@ const getReport = asyncHandler(async (req, res) => {
     candidate_email:report.candidate_email,
     job_title:      report.job_title,
     status:         report.status,
+    phoneStatus:    report.phone_status || null,
     submitted_at:   report.submitted_at,
     overall_score:  report.overall_score,
     recommendation: report.recommendation,
@@ -256,12 +314,13 @@ const getReport = asyncHandler(async (req, res) => {
 });
 // ── PUBLIC: GET /public/ai-interview/:token  — candidate loads interview ──
 const getSession = asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   const session = await aiSvc.getSession(req.params.token);
   if (!session) return res.status(404).json({ success: false, message: 'Interview not found or expired' });
   if (session.status === 'completed') return res.status(410).json({ success: false, message: 'This interview has already been submitted' });
   if (new Date(session.expires_at) < new Date()) return res.status(410).json({ success: false, message: 'This interview link has expired' });
   const state = aiSvc.parseState(session.questions_json);
-  new ApiResponse(200, {
+  const response = new ApiResponse(200, {
     sessionId:      session.session_id,
     candidateName:  session.candidate_name,
     candidateEmail: session.candidate_email,
@@ -271,10 +330,17 @@ const getSession = asyncHandler(async (req, res) => {
     durationSeconds: state.durationSeconds,
     totalQuestions: state.questionCount || 8,
     resumeAvailable: Boolean(state.profile?.resume || state.profile?.resumeSkills?.length),
-    quickResponseTimeoutSeconds: state.quickResponseTimeoutSeconds ?? 20,
+    quickResponseTimeoutSeconds: state.quickResponseTimeoutSeconds ?? 10,
     remainingSeconds: aiSvc.getRemainingSeconds(state),
     started: Boolean(state.startedAt),
-  }, 'Session loaded').send(res);
+    identityVerificationRequired: state.identityVerificationRequired === true,
+    identityVerified: Boolean(session.identity_verified_at),
+    identityReviewRequested: Boolean(session.identity_review_requested_at),
+    onlineIdentityAvailable: Boolean(digioIdentity.getConfig()),
+    onlineIdentityRequested: Boolean(session.digio_consent_at),
+  }, 'Session loaded');
+  // Avoid Express generating an ETag for live, private interview state.
+  res.status(response.statusCode).type('application/json').end(JSON.stringify(response));
 });
 // PUBLIC: POST /public/ai-interview/:token/start
 function candidateQuestion(question) {
@@ -285,6 +351,12 @@ function candidateQuestion(question) {
 const start = asyncHandler(async (req, res) => {
   const started = await aiSvc.startAdaptiveSession(req.params.token);
   if (!started) return res.status(404).json({ success: false, message: 'Interview not found or expired' });
+  if (started.verificationRequired) {
+    const message = started.verificationRequired === 'otp'
+      ? 'Verify your email before starting the interview.'
+      : 'Your identity must be verified before starting the interview.';
+    return res.status(403).json({ success: false, message });
+  }
   const { session, state } = started;
   if (session.status === 'completed') return res.status(410).json({ success: false, message: 'This interview has already been submitted' });
   if (started.complete) return new ApiResponse(200, { complete: true }, 'Interview already completed').send(res);
@@ -294,6 +366,9 @@ const start = asyncHandler(async (req, res) => {
 const sendOtp = asyncHandler(async (req, res) => {
   const result = await aiSvc.issueOtp(req.params.token);
   if (!result) return res.status(404).json({ success: false, message: 'Interview not found or expired' });
+  if (result.recentlyRequested) {
+    return new ApiResponse(200, { sent: false, recentlyRequested: true }, 'A verification code was recently requested').send(res);
+  }
   if (!result.sent) {
     // In development, don't hard-block on undelivered email — let the candidate
     // proceed to the OTP screen and read the code from the server console / this
@@ -351,4 +426,64 @@ const saveDraft = asyncHandler(async (req, res) => {
   await aiSvc.saveDraft(req.params.token, questionId, draft || '');
   new ApiResponse(200, {}, 'Draft saved').send(res);
 });
-module.exports = { create, list, getReport, getSession, start, sendOtp, verifyOtp, answer, submit, logProctoring, saveDraft };
+const requestIdentityReview = asyncHandler(async (req, res) => {
+  if (!await aiSvc.requestIdentityReview(req.params.token)) {
+    return res.status(409).json({ success: false, message: 'Verify your email and check that the invitation is still active.' });
+  }
+  new ApiResponse(200, { requested: true }, 'Identity review requested').send(res);
+});
+const approveIdentityReview = asyncHandler(async (req, res) => {
+  const sessionId = Number(req.params.id);
+  if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid interview session' });
+  }
+  if (!await aiSvc.approveIdentityReview(sessionId, req.user.employeeId)) {
+    return res.status(409).json({ success: false, message: 'No active identity review is available for this interview.' });
+  }
+  new ApiResponse(200, { verified: true }, 'Identity verified').send(res);
+});
+const onlineIdentity = asyncHandler(async (req, res) => {
+  const { action, consent } = req.body || {};
+  if (action !== 'check' && !(action === 'start' && consent === true)) {
+    return res.status(400).json({ success: false, message: 'Consent is required to start online identity verification.' });
+  }
+  const config = digioIdentity.getConfig();
+  if (!config) return res.status(503).json({ success: false, message: 'Online verification is unavailable. You can request recruiter verification.' });
+  const session = await aiSvc.getSession(req.params.token);
+  if (!session || session.status !== 'pending' || !aiSvc.parseState(session.questions_json).otpVerifiedAt) {
+    return res.status(403).json({ success: false, message: 'Verify your email and check that the invitation is still active.' });
+  }
+  let status = 'verified';
+  if (!session.identity_verified_at) {
+    try {
+      status = action === 'start' ? await digioIdentity.start(session, config) : await digioIdentity.check(session, config);
+    } catch {
+      return res.status(503).json({ success: false, message: 'Online verification could not be confirmed. Check again or request recruiter verification.' });
+    }
+  }
+  new ApiResponse(200, { status }, 'Identity verification status').send(res);
+});
+const requireWebSession = asyncHandler(async (req, res, next) => {
+  const [session] = await query("SELECT JSON_UNQUOTE(JSON_EXTRACT(questions_json, '$.deliveryMethod')) AS delivery FROM ai_interview_sessions WHERE token = ?", [req.params.token]);
+  if (session?.delivery === 'phone') return res.status(404).json({ success: false, message: 'Interview not found' });
+  next();
+});
+
+const phoneWebhook = asyncHandler(async (req, res) => {
+  const config = phoneInterview.getConfig();
+  if (!req.is('application/x-www-form-urlencoded') ||
+      !phoneInterview.validWebhook(config, req.originalUrl, req.body, req.get('X-Twilio-Signature'))) {
+    return res.status(403).end();
+  }
+  const { token, action, turn } = req.params;
+  if (!['start', 'consent', 'answer', 'status'].includes(action)) return res.status(404).end();
+  const response = await phoneInterview.handleCall(config, token, action, turn, req.body);
+  if (!response) return res.status(404).end();
+  if (action === 'status') return res.status(204).end();
+  res.type('text/xml').send(response);
+});
+const phoneReadiness = (_req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  new ApiResponse(200, { configured: Boolean(phoneInterview.getConfig()) }).send(res);
+};
+module.exports = { create, list, getReport, getSession, start, sendOtp, verifyOtp, answer, submit, logProctoring, saveDraft, requestIdentityReview, approveIdentityReview, onlineIdentity, requireWebSession, phoneWebhook, phoneReadiness };

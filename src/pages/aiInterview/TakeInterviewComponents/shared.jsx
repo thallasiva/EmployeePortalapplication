@@ -15,8 +15,14 @@ const C = {
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const formatTime = s => `${String(Math.floor(Math.max(s, 0) / 60)).padStart(2, "0")}:${String(Math.max(s, 0) % 60).padStart(2, "0")}`;
 const STAGE_LABELS = {
-  introduction: "Step 1: Welcome and introduction",
-  resume_validation: "Step 3: Resume-based questions",
+  introduction: "Self-introduction",
+  resume_validation: "Project and responsibilities",
+  core_concept: "Core technical concept",
+  technical_comparison: "Technical comparison",
+  implementation: "Practical implementation",
+  coding_configuration: "Coding or configuration",
+  troubleshooting: "Scenario and troubleshooting",
+  advanced_technical: "Advanced technical question",
   technical: "Step 4: Technical questions",
   follow_up: "Step 5: Follow-up questions",
   scenario: "Step 5: Real-time scenario",

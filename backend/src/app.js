@@ -41,9 +41,20 @@ app.use(
     hidePoweredBy: true
   })
 );
+const allowedClientOrigins = clientOrigin.split(',').map((origin) => origin.trim()).filter(Boolean);
+if (env === 'development') {
+  for (const origin of [...allowedClientOrigins]) {
+    if (!/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(origin)) continue;
+    const url = new URL(origin);
+    for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+      url.hostname = host;
+      allowedClientOrigins.push(url.origin);
+    }
+  }
+}
 app.use(
   cors({
-    origin: clientOrigin,
+    origin: allowedClientOrigins.includes('*') ? '*' : allowedClientOrigins,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],

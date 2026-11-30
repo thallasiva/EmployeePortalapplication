@@ -12,7 +12,12 @@ const Select = React.memo(function Select({
     fontFamily: "inherit"
   }}>
       {placeholder && <option value="">{placeholder}</option>}
-      {options.map(o => <option key={o.value ?? o} value={o.value ?? o}>{o.label ?? o}</option>)}
+      {options.map((option) => {
+        const isOptionObject = option !== null && typeof option === "object";
+        const optionValue = isOptionObject ? option.value ?? "" : option ?? "";
+        const optionLabel = isOptionObject ? option.label ?? optionValue : optionValue;
+        return <option key={optionValue} value={optionValue}>{optionLabel}</option>;
+      })}
     </select>;
 });
 export { Select };

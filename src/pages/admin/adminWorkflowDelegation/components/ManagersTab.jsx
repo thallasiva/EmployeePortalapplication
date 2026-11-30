@@ -1,20 +1,32 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { UserCheck, Search, X, Building, Users, Eye } from "lucide-react";
 import { cssClass } from "../../../../utils/classStyles";
 import { BRAND } from "../constants/tabs";
 import { statusColor } from "../utils/formatters";
+import { listOffices } from "../../../../api/office.api";
 const ManagersTab = React.memo(function ManagersTab({
   managers,
   mgSearch,
   setMgSearch,
   setSelectedNode,
 }) {
+  const [branch, setBranch] = useState("");
+  const [offices, setOffices] = useState([]);
+  useEffect(() => {
+    let active = true;
+    listOffices().then((rows) => { if (active) setOffices(rows); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  const branchOptions = new Map(offices.map((office) => [String(office.office_id), office.office_name]));
+  for (const manager of managers) {
+    branchOptions.set(String(manager.branch_id ?? "unassigned"), manager.branch_name || "Unassigned");
+  }
   const filtered = managers.filter(
-    (m) =>
+    (m) => (!branch || String(m.branch_id ?? "unassigned") === branch) && (
       !mgSearch ||
       m.full_name?.toLowerCase().includes(mgSearch.toLowerCase()) ||
       m.designation_name?.toLowerCase().includes(mgSearch.toLowerCase()) ||
-      m.department_name?.toLowerCase().includes(mgSearch.toLowerCase())
+      m.department_name?.toLowerCase().includes(mgSearch.toLowerCase()))
   );
   return (
     <div>
@@ -25,9 +37,16 @@ const ManagersTab = React.memo(function ManagersTab({
         <div className={cssClass({ display: "flex", alignItems: "center", gap: 8 })}>
           <UserCheck size={18} color={BRAND} />
           <span className={cssClass({ fontSize: 16, fontWeight: 700, color: "#111827" })}>
-            Reporting Managers ({managers.length})
+            Reporting Managers ({filtered.length})
           </span>
         </div>
+        <label className="flex items-center gap-2 text-sm">Location
+          <select className="rounded-md border bg-white px-2 py-2" value={branch} onChange={(event) => setBranch(event.target.value)}>
+            <option value="">All locations</option>
+            {[...branchOptions].sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) =>
+              <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>
         <div className={cssClass({
           display: "flex", alignItems: "center", gap: 8, background: "#f9fafb",
           border: "1px solid #e5e7eb", borderRadius: 8, padding: "8px 12px", minWidth: 240,
@@ -52,7 +71,7 @@ const ManagersTab = React.memo(function ManagersTab({
           textAlign: "center", padding: 40, color: "#9ca3af",
           background: "#f9fafb", borderRadius: 12, fontSize: 13,
         })}>
-          {mgSearch ? "No matching managers" : "No reporting managers found"}
+          {mgSearch || branch ? "No managers match these filters" : "No reporting managers found"}
         </div>
       ) : (
         <div className={cssClass({ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 14 })}>

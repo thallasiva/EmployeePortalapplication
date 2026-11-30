@@ -1,26 +1,54 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { FileText, Search, Upload } from "lucide-react";
-import { addAdminDocument, DOCUMENT_CATEGORIES, getAdminDocuments } from "../../../data/adminDocumentsData";
+import { getDocumentCategories, listCompanyDocuments, uploadCompanyDocument } from "../../../api/document.api";
+import { getErrorMessage } from "../../../api/client";
 import { successToast } from "../../../utils/ToastControllers";
 import { DocIcon } from "./DocIcon";
 import { UploadDocumentModal } from "./UploadDocumentModal";
 function AdminDocuments() {
-  const [documents, setDocuments] = useState(() => getAdminDocuments());
+  const [documents, setDocuments] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [activeTab, setActiveTab] = useState("all");
   const [uploadOpen, setUploadOpen] = useState(false);
-  const recentDocs = useMemo(() => documents.filter(d => d.recent).slice(0, 5), [documents]);
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      const params = { limit: 100 };
+      const { data, meta } = await listCompanyDocuments(params);
+      const rows = [...data];
+      for (let page = 2; active && page <= (meta?.totalPages || 1); page += 1) {
+        rows.push(...(await listCompanyDocuments({ ...params, page })).data);
+      }
+      if (active) setDocuments((current) => [...current, ...rows.filter((row) =>
+        !current.some((document) => document.document_id === row.document_id))]);
+    }
+    load().catch((err) => {
+      if (active) setError(getErrorMessage(err, "Could not load documents"));
+    }).finally(() => { if (active) setLoading(false); });
+    getDocumentCategories().then((rows) => { if (active) setCategories(rows || []); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
   const filteredDocs = useMemo(() => {
     const query = search.trim().toLowerCase();
     return documents.filter(doc => {
-      const matchesTab = activeTab === "all" || doc.category === activeTab;
-      const matchesSearch = !query || doc.title.toLowerCase().includes(query) || doc.description.toLowerCase().includes(query) || doc.author.toLowerCase().includes(query);
+      const matchesTab = activeTab === "all" || String(doc.category_id) === activeTab;
+      const matchesSearch = !query || [doc.title, doc.description].some((value) => value?.toLowerCase().includes(query));
       return matchesTab && matchesSearch;
     });
   }, [documents, activeTab, search]);
-  const handleUpload = payload => {
-    addAdminDocument(payload);
-    setDocuments([...getAdminDocuments()]);
+  const handleUpload = async (payload) => {
+    const form = new FormData();
+    form.append("file", payload.file);
+    form.append("title", payload.title);
+    form.append("description", payload.description);
+    if (payload.category) form.append("category_id", payload.category);
+    const saved = await uploadCompanyDocument(form);
+    setDocuments((current) => [saved, ...current.filter((document) => document.document_id !== saved.document_id)]);
+    setActiveTab("all");
+    setSearch("");
     successToast("Document uploaded");
   };
   return <div className="admin-docs">
@@ -45,45 +73,34 @@ function AdminDocuments() {
         <Search size={16} className="admin-docs__search-icon" />
         <input type="search" placeholder="Search documents..." value={search} onChange={e => setSearch(e.target.value)} />
       </div>
-      {recentDocs.length > 0 && <section>
-          <p className="admin-docs__section-label">Recently Accessed</p>
-          <div className="admin-docs__recent">
-            {recentDocs.map(doc => <article key={doc.id} className="admin-docs__recent-card">
-                <span className={`admin-docs__recent-icon admin-docs__recent-icon--${doc.icon}`}>
-                  <DocIcon icon={doc.icon} size={16} />
-                </span>
-                <p className="admin-docs__recent-title" title={doc.title}>
-                  {doc.title}
-                </p>
-                <p className="admin-docs__recent-size">{doc.size}</p>
-              </article>)}
-          </div>
-        </section>}
       <div className="admin-docs__tabs">
-        {DOCUMENT_CATEGORIES.map(tab => <button key={tab.id} type="button" className={`admin-docs__tab ${activeTab === tab.id ? "active" : ""}`} onClick={() => setActiveTab(tab.id)}>
+        {[{ id: "all", label: "All documents" }, ...categories.map((category) => ({
+          id: String(category.category_id), label: category.category_name,
+        }))].map(tab => <button key={tab.id} type="button" className={`admin-docs__tab ${activeTab === tab.id ? "active" : ""}`} onClick={() => setActiveTab(tab.id)}>
             {tab.label}
           </button>)}
       </div>
       <section className="admin-docs__list">
-        {filteredDocs.length === 0 ? <p className="admin-docs__empty">No documents found.</p> : filteredDocs.map(doc => <article key={doc.id} className="admin-docs__item">
+        {error && <p role="alert" className="admin-docs__empty">{error}</p>}
+        {loading ? <p className="admin-docs__empty" role="status">Loading documents…</p> : !error && filteredDocs.length === 0 ? <p className="admin-docs__empty">{search || activeTab !== "all" ? "No documents match these filters." : "No documents uploaded yet."}</p> : filteredDocs.map(doc => <article key={doc.document_id} className="admin-docs__item">
               <span className="admin-docs__item-icon">
-                <DocIcon icon={doc.icon} />
+                <DocIcon icon={doc.file_type === "PPTX" ? "slides" : doc.file_type === "XLSX" ? "sheet" : "pdf"} />
               </span>
               <div className="admin-docs__item-body">
                 <div className="admin-docs__item-title-row">
                   <h3 className="admin-docs__item-title">{doc.title}</h3>
-                  <span className="admin-docs__type-badge">{doc.fileType}</span>
+                  <span className="admin-docs__type-badge">{doc.file_type}</span>
                 </div>
                 <p className="admin-docs__item-desc">{doc.description}</p>
               </div>
               <div className="admin-docs__item-meta">
-                <span className="admin-docs__item-size">{doc.size}</span>
-                <span className="admin-docs__item-author">{doc.author}</span>
-                <span className="admin-docs__item-date">{doc.date}</span>
+                <span className="admin-docs__item-size">{doc.file_size}</span>
+                <span className="admin-docs__item-author">{doc.uploaded_by_name}</span>
+                <span className="admin-docs__item-date">{doc.created_at?.slice(0, 10)}</span>
               </div>
             </article>)}
       </section>
-      <UploadDocumentModal open={uploadOpen} onClose={() => setUploadOpen(false)} onUpload={handleUpload} />
+      {uploadOpen && <UploadDocumentModal categories={categories} onClose={() => setUploadOpen(false)} onUpload={handleUpload} />}
     </div>;
 }
 export { AdminDocuments };

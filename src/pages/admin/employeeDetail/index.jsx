@@ -15,6 +15,7 @@ import HeaderBar from "./components/HeaderBar";
 import EmployeeHeroCard from "./components/EmployeeHeroCard";
 import PersonalSection from "./components/PersonalSection";
 import EmploymentSection from "./components/EmploymentSection";
+import EmployeeBranchTransfer from "./components/EmployeeBranchTransfer";
 import CompensationSection from "./components/CompensationSection";
 import StatutorySection from "./components/StatutorySection";
 import BankSection from "./components/BankSection";
@@ -45,6 +46,7 @@ export default function EmployeeDetail() {
     set, setB, setC, touch,
     handleCtcChange,
     enterEdit, cancelEdit, handleSave,
+    refreshEmployee,
   } = useEmployeeDetail(id);
   if (loading) {
     return (
@@ -102,6 +104,7 @@ export default function EmployeeDetail() {
         </div>
         <div id="employee-detail-panel" className="emp-detail-panel" aria-live="polite">
           {sections[activeSection]}
+          {activeSection === "employment" && !editMode && <EmployeeBranchTransfer key={employee.employee_id} employee={employee} onTransferred={refreshEmployee} />}
         </div>
       </div>
       {editMode && <StickyFooter saving={saving} formErrors={formErrors} onCancel={cancelEdit} onSave={saveAndFocusErrors} />}

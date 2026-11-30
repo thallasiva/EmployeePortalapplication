@@ -8,6 +8,10 @@ const { assertCompanyAccess } = require('../middleware/rbac');
 const controller = createCrudController(companyService, { entityName: 'Company' });
 
 controller.list = asyncHandler(async (req, res) => {
+  if (req.adminCompanyIds?.length) {
+    const rows = await companyService.findAll({ where: 'company_id IN (?)', params: [req.adminCompanyIds] });
+    return new ApiResponse(200, rows, 'Company list fetched').send(res);
+  }
   const companyId = resolveCompanyScope(req.user, req.query.company_id);
   const rows = companyId === null
     ? await companyService.findAll()

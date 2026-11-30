@@ -24,7 +24,7 @@ const JobRolesPanel = React.memo(function JobRolesPanel({ selected, onDesignatio
     if (!selected || !pickedDesig || !changed) return;
     setSavingDesig(true);
     try {
-      await apiClient.put(`/employees/${selected.employee_id}`, { emp_job_title: pickedDesig });
+      await apiClient.patch(`/employees/${selected.employee_id}/job-title`, { emp_job_title: pickedDesig });
       successToast(`Designation updated to "${pickedDesig}"`);
       onDesignationSaved?.(selected.employee_id, pickedDesig);
       onEmployeesRefresh?.();

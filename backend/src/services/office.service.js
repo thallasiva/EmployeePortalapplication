@@ -310,7 +310,8 @@ class OfficeService extends BaseService {
       await accessControlService.assertEmployeeScope(user, employeeId);
 
       const branches = (await connection.query(
-        'SELECT office_id, company_id, region_id, status FROM offices WHERE office_id = ? LIMIT 1 FOR UPDATE',
+        `SELECT office_id, company_id, region_id, status, COALESCE(NULLIF(location, ''), NULLIF(city, ''), office_name) AS location
+           FROM offices WHERE office_id = ? LIMIT 1 FOR UPDATE`,
         [branchId]
       ))[0];
       if (!branches.length || !branches[0].company_id) throw ApiError.notFound('Branch not found');
@@ -393,8 +394,8 @@ class OfficeService extends BaseService {
         [employeeId, branch.company_id, branchId, departmentIdValue]
       );
       await connection.query(
-        'UPDATE employees SET company_id = ?, office_id = ?, department_id = ? WHERE employee_id = ?',
-        [branch.company_id, branchId, departmentIdValue, employeeId]
+        'UPDATE employees SET location = IF(office_id <=> ?, location, ?), company_id = ?, office_id = ?, department_id = ? WHERE employee_id = ?',
+        [branchId, branch.location, branch.company_id, branchId, departmentIdValue, employeeId]
       );
       return { employee_id: Number(employeeId), company_id: Number(branch.company_id), branch_id: Number(branchId), department_id: departmentIdValue };
     });

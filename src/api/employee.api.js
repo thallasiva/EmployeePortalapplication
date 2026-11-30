@@ -9,6 +9,8 @@ export const getEmployee = (id) => apiClient.get(`/employees/${id}`).then(unwrap
 export const createEmployee = (payload) => apiClient.post("/employees", payload).then(unwrap);
 export const updateEmployee = (id, payload) =>
 apiClient.put(`/employees/${id}`, payload).then(unwrap);
+export const transferEmployee = (id, payload) =>
+apiClient.put(`/employees/${id}/branch-assignment`, payload).then(unwrap);
 export const deleteEmployee = (id) => apiClient.delete(`/employees/${id}`).then(unwrap);
 export const getContactInfo = (id) => apiClient.get(`/employees/${id}/contact-info`).then(unwrap);
 export const updateContactInfo = (id, payload) =>

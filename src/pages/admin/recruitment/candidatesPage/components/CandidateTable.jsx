@@ -13,7 +13,10 @@ const CandidateTable = React.memo(function CandidateTable({
 }) {
   const jobOpts = useMemo(() => [
     { value: "", label: "All Jobs" },
-    ...jobs.map((j) => ({ value: String(j.job_req_id), label: j.title }))
+    ...jobs.map((job) => ({
+      value: String(job.job_req_id),
+      label: job.title || job.job_req_code || `Job #${job.job_req_id}`,
+    }))
   ], [jobs]);
   const statusOpts = useMemo(() => [
     { value: "", label: "All Statuses" },

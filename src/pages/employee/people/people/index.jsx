@@ -10,9 +10,7 @@ export default function People() {
   const { loading, error, self, manager, directReports, peers, deptTeam } = usePeopleData();
   if (loading) return <LoadingSkeleton />;
   if (error) {
-    return (
-      <div className="p-10 text-center text-red-500 text-sm">{error}</div>
-    );
+    return <div className="p-10 text-center text-red-500 text-sm">{error}</div>;
   }
   return (
     <div style={{ minHeight: "100vh", background: "#f0f4f8", padding: "20px 24px" }}>

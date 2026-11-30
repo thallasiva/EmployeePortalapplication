@@ -1,4 +1,5 @@
-import { LayoutDashboard, Briefcase, Users, CalendarCheck, FileCheck, BarChart3, Bot } from "lucide-react";
+import { LayoutDashboard, Briefcase, Users, CalendarCheck, FileCheck, BarChart3, Bot, Phone } from "lucide-react";
+const phoneInterviewTab = { key: "phone-interview", label: "Phone Interview", icon: Phone };
 const TABS = {
   1: [{
     key: "dashboard",
@@ -30,7 +31,7 @@ const TABS = {
     key: "ai-interview",
     label: "AI Interview",
     icon: Bot
-  }],
+  }, phoneInterviewTab],
   3: [{
     key: "dashboard",
     label: "Dashboard",
@@ -70,7 +71,7 @@ const TABS = {
     key: "candidates",
     label: "Candidates",
     icon: Users
-  }],
+  }, phoneInterviewTab],
   5: [{
     key: "dashboard",
     label: "My Dashboard",
@@ -91,6 +92,6 @@ const TABS = {
     key: "ai-interview",
     label: "AI Interview",
     icon: Bot
-  }]
+  }, phoneInterviewTab]
 };
 export { TABS };

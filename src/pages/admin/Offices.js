@@ -3,14 +3,22 @@ import { MapPin, Plus, RefreshCw, Save } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { listCompanies } from '../../api/company.api';
 import { createOffice, listOffices, updateOffice } from '../../api/office.api';
-import { getErrorMessage } from '../../api/client';
+import { listEmployees } from '../../api/employee.api';
+import client, { getErrorMessage, unwrap } from '../../api/client';
+import BranchHeadcount from './BranchHeadcount';
 
-const EMPTY = { company_id: '', office_name: '', location: '', address: '', timezone: '', holiday_calendar: '', status: 'Active' };
+const EMPTY = {
+  company_id: '', branch_code: '', office_name: '', country_id: '', city: '', state: '',
+  location: '', address: '', timezone: '', holiday_calendar: '', hr_manager_employee_id: '', status: 'Active',
+};
 const inputClass = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-orange-500';
 
 export default function Offices() {
   const [companies, setCompanies] = useState([]);
   const [offices, setOffices] = useState([]);
+  const [countries, setCountries] = useState([]);
+  const [hrOptions, setHrOptions] = useState([]);
+  const [hrError, setHrError] = useState('');
   const [form, setForm] = useState(EMPTY);
   const [editingId, setEditingId] = useState(null);
   const [showForm, setShowForm] = useState(false);
@@ -20,9 +28,12 @@ export default function Offices() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [companyRows, officeRows] = await Promise.all([listCompanies(), listOffices()]);
+      const [companyRows, officeRows, countryRows] = await Promise.all([
+        listCompanies(), listOffices(), client.get('/geography/countries').then(unwrap),
+      ]);
       setCompanies(companyRows);
       setOffices(officeRows);
+      setCountries(countryRows);
     } catch (error) {
       toast.error(getErrorMessage(error, 'Unable to load branch locations'));
     } finally {
@@ -32,6 +43,27 @@ export default function Offices() {
 
   useEffect(() => { load(); }, [load]);
 
+  const selectedCompanyId = form.company_id;
+  useEffect(() => {
+    let active = true;
+    setHrOptions([]);
+    setHrError('');
+    if (!showForm || !selectedCompanyId) return undefined;
+    async function loadEmployees() {
+      const params = { company_id: selectedCompanyId, limit: 100 };
+      const { data, meta } = await listEmployees(params);
+      const employees = [...data];
+      for (let page = 2; active && page <= meta?.totalPages; page += 1) {
+        employees.push(...(await listEmployees({ ...params, page })).data);
+      }
+      if (active) setHrOptions(employees);
+    }
+    loadEmployees().catch((error) => {
+      if (active) setHrError(getErrorMessage(error, 'Unable to load employees'));
+    });
+    return () => { active = false; };
+  }, [selectedCompanyId, showForm]);
+
   const beginCreate = () => {
     setEditingId(null);
     setForm({ ...EMPTY, company_id: companies[0]?.company_id || '' });
@@ -40,7 +72,7 @@ export default function Offices() {
 
   const beginEdit = (office) => {
     setEditingId(office.office_id);
-    setForm({ ...EMPTY, ...office, company_id: office.company_id || '' });
+    setForm(Object.fromEntries(Object.entries(EMPTY).map(([field, fallback]) => [field, office[field] ?? fallback])));
     setShowForm(true);
   };
 
@@ -50,6 +82,10 @@ export default function Offices() {
     const payload = {
       ...form,
       company_id: Number(form.company_id),
+      country_id: form.country_id ? Number(form.country_id) : undefined,
+      hr_manager_employee_id: form.hr_manager_employee_id ? Number(form.hr_manager_employee_id) : null,
+      city: form.city.trim() || null,
+      state: form.state.trim() || null,
       office_name: form.office_name.trim(),
       location: form.location.trim() || null,
       address: form.address.trim() || null,
@@ -71,7 +107,14 @@ export default function Offices() {
     }
   };
 
-  const set = (event) => setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
+  const set = (event) => {
+    const { name, value } = event.target;
+    setForm((current) => ({
+      ...current,
+      [name]: value,
+      ...(name === 'company_id' ? { hr_manager_employee_id: '' } : {}),
+    }));
+  };
   const companyName = (id) => companies.find((company) => Number(company.company_id) === Number(id))?.company_name || 'Unassigned';
 
   return (
@@ -91,12 +134,38 @@ export default function Offices() {
           <h2 className="mb-4 font-semibold  text-[#e87500]">{editingId ? 'Edit branch' : 'Create branch'}</h2>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <label className="text-sm font-medium text-slate-700">Company *
-              <select required name="company_id" value={form.company_id} onChange={set} className={inputClass}><option value="">Choose company</option>{companies.map((company) => <option key={company.company_id} value={company.company_id}>{company.company_name}</option>)}</select>
+              <select required disabled={Boolean(editingId)} name="company_id" value={form.company_id} onChange={set} className={inputClass}><option value="">Choose company</option>{companies.map((company) => <option key={company.company_id} value={company.company_id}>{company.company_name}</option>)}</select>
             </label>
             <label className="text-sm font-medium text-slate-700">Branch name *
               <input required name="office_name" maxLength={100} value={form.office_name} onChange={set} className={inputClass} />
             </label>
-            <label className="text-sm font-medium text-slate-700">City / location
+            <label className="text-sm font-medium text-slate-700">Branch code *
+              <input required name="branch_code" maxLength={32} pattern="[A-Za-z0-9_\-]+" value={form.branch_code} onChange={set} className={inputClass} />
+            </label>
+            <label className="text-sm font-medium text-slate-700">Country *
+              <select required={!editingId} name="country_id" value={form.country_id} onChange={set} className={inputClass}>
+                <option value="">Choose country</option>
+                {countries.map((country) => <option key={country.country_id} value={country.country_id}>{country.country_name}</option>)}
+              </select>
+            </label>
+            <label className="text-sm font-medium text-slate-700">City
+              <input name="city" maxLength={120} value={form.city} onChange={set} className={inputClass} />
+            </label>
+            <label className="text-sm font-medium text-slate-700">State
+              <input name="state" maxLength={120} value={form.state} onChange={set} className={inputClass} />
+            </label>
+            <label className="text-sm font-medium text-slate-700">Location HR manager
+              <select name="hr_manager_employee_id" value={form.hr_manager_employee_id} onChange={set} className={inputClass}>
+                <option value="">Unassigned</option>
+                {form.hr_manager_employee_id && !hrOptions.some((employee) => Number(employee.employee_id) === Number(form.hr_manager_employee_id)) &&
+                  <option value={form.hr_manager_employee_id}>Current HR manager</option>}
+                {hrOptions.map((employee) => <option key={employee.employee_id} value={employee.employee_id}>
+                  {employee.first_name} {employee.last_name} ({employee.emp_code})
+                </option>)}
+              </select>
+              {hrError && <span role="alert" className="text-red-700">{hrError}</span>}
+            </label>
+            <label className="text-sm font-medium text-slate-700">Location
               <input name="location" maxLength={100} value={form.location || ''} onChange={set} className={inputClass} />
             </label>
             <label className="text-sm font-medium text-slate-700">Timezone (IANA)
@@ -119,9 +188,10 @@ export default function Offices() {
         </form>}
         <div className="overflow-hidden rounded-xl border bg-white">
           {loading ? <p className="p-6 text-sm text-slate-500">Loading branch locations…</p> : offices.length === 0 ? <div className="p-10 text-center"><MapPin className="mx-auto mb-2 text-slate-400" /><p className="font-medium text-slate-800">No branches configured</p><p className="mt-1 text-sm text-slate-500">Create a branch and assign its timezone and holiday calendar.</p></div> : (
-            <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">Branch</th><th className="px-4 py-3">Company</th><th className="px-4 py-3">Timezone</th><th className="px-4 py-3">Holiday calendar</th><th className="px-4 py-3">Status</th><th className="px-4 py-3"></th></tr></thead><tbody className="divide-y">{offices.map((office) => <tr key={office.office_id}><td className="px-4 py-3"><span className="font-medium  text-[#e87500]">{office.office_name}</span><span className="block text-xs text-slate-500">{office.location || office.address || '—'}</span></td><td className="px-4 py-3">{companyName(office.company_id)}</td><td className="px-4 py-3">{office.timezone || 'Company default'}</td><td className="px-4 py-3">{office.holiday_calendar || '—'}</td><td className="px-4 py-3">{office.status || 'Active'}</td><td className="px-4 py-3 text-right"><button type="button" onClick={() => beginEdit(office)} className="rounded-md border px-3 py-1.5 text-xs font-medium">Edit</button></td></tr>)}</tbody></table></div>
+            <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">Branch</th><th className="px-4 py-3">Company</th><th className="px-4 py-3">Timezone</th><th className="px-4 py-3">Holiday calendar</th><th className="px-4 py-3">Status</th><th className="px-4 py-3"></th></tr></thead><tbody className="divide-y">{offices.map((office) => <tr key={office.office_id}><td className="px-4 py-3"><span className="font-medium  text-[#e87500]">{office.office_name}</span><span className="block text-xs text-slate-500">{[office.branch_code, office.city || office.location || office.address].filter(Boolean).join(' · ') || '—'}</span></td><td className="px-4 py-3">{companyName(office.company_id)}</td><td className="px-4 py-3">{office.timezone || 'Company default'}</td><td className="px-4 py-3">{office.holiday_calendar || '—'}</td><td className="px-4 py-3">{office.status || 'Active'}</td><td className="px-4 py-3 text-right"><button type="button" onClick={() => beginEdit(office)} className="rounded-md border px-3 py-1.5 text-xs font-medium">Edit</button></td></tr>)}</tbody></table></div>
           )}
         </div>
+        <BranchHeadcount offices={offices} />
       </div>
     </div>
   );

@@ -43,7 +43,7 @@ const CandidateFormStep = React.memo(function CandidateFormStep({
       {!isRecruiter && <Field label="Assign Recruiter">
           <Select name="recruiterId" value={form.recruiterId} onChange={onFormChange} options={recruiters.map(r => ({
         value: String(r.employee_id),
-        label: r.name
+        label: r.email && r.email !== r.name ? `${r.name} · ${r.email}` : r.name
       }))} placeholder="Select recruiter" />
         </Field>}
       <div className="text-[12px] font-bold text-gray-500 uppercase tracking-wide mb-2.5 mt-1">Personal Details</div>
@@ -61,7 +61,8 @@ const CandidateFormStep = React.memo(function CandidateFormStep({
           <AutoHint field="mobile" autoFilled={autoFilled} />
         </Field>
         <Field label="Gender">
-          <Select name="gender" value={form.gender} onChange={onFormChange} options={GENDERS} placeholder="Select gender" />
+          {afWrap("gender", <Select name="gender" value={form.gender} onChange={onFormChange} options={GENDERS} placeholder="Select gender" />)}
+          <AutoHint field="gender" autoFilled={autoFilled} />
         </Field>
       </TwoColGrid>
       <div className="text-[12px] font-bold text-gray-500 uppercase tracking-wide mb-2.5">Experience & CTC</div>
@@ -76,9 +77,11 @@ const CandidateFormStep = React.memo(function CandidateFormStep({
         </Field>
         <Field label="Current CTC (Rs)" required>
           <Input name="currentCtc" type="number" value={form.currentCtc} onChange={onFormChange} placeholder="Annual CTC in rupees" />
+          <AutoHint field="currentCtc" autoFilled={autoFilled} />
         </Field>
         <Field label="Expected CTC (Rs)" required>
           <Input name="expectedCtc" type="number" value={form.expectedCtc} onChange={onFormChange} placeholder="Annual CTC in rupees" />
+          <AutoHint field="expectedCtc" autoFilled={autoFilled} />
         </Field>
       </TwoColGrid>
       <div className="text-[12px] font-bold text-gray-500 uppercase tracking-wide mb-2.5">Notice Period</div>
@@ -88,9 +91,11 @@ const CandidateFormStep = React.memo(function CandidateFormStep({
             <input type="checkbox" name="noticePeriodServing" checked={!!form.noticePeriodServing} onChange={onFormChange} className="w-4 h-4 accent-[#e87500]" />
             <span className="text-sm text-gray-700">Yes, currently serving</span>
           </label>
+          <AutoHint field="noticePeriodServing" autoFilled={autoFilled} />
         </Field>
         {form.noticePeriodServing && <Field label="Last Working Day">
             <Input name="lastWorkingDay" type="date" value={form.lastWorkingDay} onChange={onFormChange} />
+            <AutoHint field="lastWorkingDay" autoFilled={autoFilled} />
           </Field>}
       </TwoColGrid>
       <Field label="Skill Set (comma-separated)" required>

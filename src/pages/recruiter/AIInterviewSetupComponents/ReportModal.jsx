@@ -80,7 +80,7 @@ function ReportModal({
               margin: 0,
               fontSize: 20,
               fontWeight: 700
-            }}>AI Interview Report</h2>
+            }}>{report.phoneStatus ? "Phone Interview Report" : "AI Interview Report"}</h2>
                 <p style={{
               margin: 0,
               color: "#6b7280",
@@ -131,6 +131,7 @@ function ReportModal({
             }}>RECOMMENDATION</div>
               </div>
             </div>
+            {report.phoneStatus && <p>Call outcome: {report.phoneStatus.replace(/_/g, " ")}. Review the transcribed answers below.</p>}
             {(report.evaluationMethod === "unavailable" || report.evaluationMethod === "response_length_fallback") && <div role="alert" style={{
           background: "#fffbeb",
           border: "1px solid #fcd34d",

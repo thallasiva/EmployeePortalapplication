@@ -14,6 +14,7 @@ const pdfParse = _pdf.default || _pdf;
 const mammoth  = require('mammoth');
 const OpenAI   = require('openai');
 const { callProcedure } = require('../../config/db');
+const ApiError = require('../../utils/ApiError');
 /* ── OpenAI singleton ── */
 let _openai = null;
 function getOpenAI() {
@@ -48,7 +49,7 @@ async function extractText(buffer, mimeType, fileName) {
   const ext = path.extname(fileName || '').replace('.', '').toLowerCase();
   switch (ext) {
     case 'pdf': {
-      const r = await pdfParse(buffer);
+      const r = await pdfParse(Uint8Array.from(buffer));
       return normalizeText(r.text || '');
     }
     case 'doc':
@@ -60,7 +61,7 @@ async function extractText(buffer, mimeType, fileName) {
       return normalizeText(buffer.toString('utf8'));
     default:
       if (mimeType === 'application/pdf') {
-        const r = await pdfParse(buffer);
+        const r = await pdfParse(Uint8Array.from(buffer));
         return normalizeText(r.text || '');
       }
       throw new Error('Unsupported resume format. Upload PDF, DOC, DOCX or TXT.');
@@ -68,19 +69,24 @@ async function extractText(buffer, mimeType, fileName) {
 }
 /* ── Dynamic field loader ── */
 async function loadParserFields() {
+  let configured = [];
   try {
     const rows = await callProcedure('sp_rec_get_parser_fields()');
-    if (rows && rows[0] && rows[0].length) return rows[0];
+    configured = rows?.[0] || [];
   } catch (err) {
     console.warn('[ResumeParser] sp_rec_get_parser_fields failed, using defaults:', err.message);
   }
   // Default field schema
-  return [
+  const defaults = [
     { field_name: 'name',                type: 'string',  required: 1 },
     { field_name: 'email',               type: 'string',  required: 1 },
     { field_name: 'phone',               type: 'string',  required: 0 },
     { field_name: 'skills',              type: 'array',   required: 0 },
     { field_name: 'experience',          type: 'number',  required: 0 },
+    { field_name: 'relevant_experience', type: 'number' },
+    { field_name: 'gender',              type: 'string' },
+    { field_name: 'notice_period_serving', type: 'boolean' },
+    { field_name: 'last_working_day',    type: 'string' },
     { field_name: 'education',           type: 'array',   required: 0 },
     { field_name: 'work_experience',     type: 'array',   required: 0 },
     { field_name: 'companies',           type: 'array',   required: 0 },
@@ -96,6 +102,9 @@ async function loadParserFields() {
     { field_name: 'certifications',      type: 'array'               },
     { field_name: 'languages',           type: 'array'               },
   ];
+  const fields = new Map(defaults.map(field => [field.field_name, field]));
+  for (const field of configured) fields.set(field.field_name, field);
+  return [...fields.values()];
 }
 /* ── Dynamic prompt builder ── */
 function buildPrompt(fields, resumeText) {
@@ -115,6 +124,8 @@ Rules:
 5. Preserve company names, dates, and skills exactly as written.
 6. notice_period_days: convert "2 months"→60, "30 days"→30, "immediate"→0.
 7. current_ctc_annual / expected_ctc_annual: convert to annual INR number ("12 LPA"→1200000).
+8. experience and relevant_experience are years (decimals allowed). Extract separately.
+9. Extract gender only if explicitly stated (Male, Female, Other). Set notice_period_serving only if current serving status is stated. A notice duration alone is insufficient. Use YYYY-MM-DD for last_working_day when a full date is stated.
 
 Resume:
 ---
@@ -131,10 +142,16 @@ function safeJson(text) {
 }
 /* ── Regex fallback helpers ── */
 function regexEmail(t)    { const m = t.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/); return m?m[0]:null; }
-function regexPhone(t)    { const m = t.match(/(?:\+91[- ]?)?[6-9]\d{9}/); return m?m[0]:null; }
+function regexPhone(t) {
+  const labeled = t.match(/\b(?:mobile|phone|tel(?:ephone)?)\s*[:|]\s*(\+?\d[\d ().-]{7,20}\d)/i);
+  const match = labeled?.[1] || t.match(/(?<!\d)(?:\+91[- ]?)?[6-9]\d{4}[- ]?\d{5}(?!\d)/)?.[0];
+  return match ? match.replace(/[^\d+]/g, '') : null;
+}
 function regexLinkedIn(t) { const m = t.match(/https?:\/\/(?:www\.)?linkedin\.com\/in\/[A-Za-z0-9-_%]+\/?/i); return m?m[0]:null; }
 function regexGithub(t)   { const m = t.match(/https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9-_%]+\/?/i); return m?m[0]:null; }
 function regexName(t) {
+  const labeled = t.match(/(?:^|\n)\s*(?:full\s+)?name\s*:\s*([^\n]+)/i)?.[1];
+  if (labeled) return labeled.trim();
   const lines = t.split('\n').map(l=>l.trim()).filter(Boolean);
   for (const line of lines.slice(0,10)) {
     const words = line.split(/\s+/);
@@ -146,12 +163,11 @@ function regexName(t) {
 }
 function regexExperience(t) {
   const pats = [
-    /(\d+)\s*\+?\s*years?\s+(?:of\s+)?(?:total\s+)?(?:work\s+)?experience/i,
-    /(\d+)\s*\+?\s*yrs?\s+(?:of\s+)?experience/i,
-    /experience\s*(?:of\s*)?(\d+)\s*\+?\s*years?/i,
+    /(?:total\s+|overall\s+)?(?:work\s+|professional\s+)?experience\s*[:–-]?\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\b/i,
+    /(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:total\s+|overall\s+)?(?:work\s+|professional\s+)?experience/i,
   ];
   for (const p of pats) { const m=t.match(p); if(m) return Number(m[1]); }
-  return 0;
+  return null;
 }
 function regexNoticePeriod(t) {
   if (/immediate(?:ly)?\s+(?:joiner|available|join)/i.test(t)) return 0;
@@ -162,17 +178,39 @@ function regexNoticePeriod(t) {
   return null;
 }
 function regexFallback(text) {
+  const gender = text.match(/(?:^|\n)\s*gender\s*[:–-]\s*(male|female|other)\b/i)?.[1];
+  const serving = text.match(/(?:^|\n)\s*(?:currently\s+)?serving\s+(?:a\s+)?notice period\s*:\s*(yes|no)\b/i)?.[1];
+  const skillsSection = text.match(/(?:^|\n)\s*(?:technical\s+|key\s+|core\s+)?skills(?:\s*[:–-]\s*([^\n]+)|[ \t]*\n((?:(?!\s*\n)[^\n]+\n?){1,8}))/i);
+  const skills = (skillsSection?.[1] || skillsSection?.[2] || '').split('\n')
+    .slice(0, skillsSection?.[1] ? 1 : 8);
+  const skillLines = [];
+  for (const line of skills) {
+    if (/^\s*(?:work experience|experience|education|projects?|employment|certifications?|languages|interests)\b/i.test(line)) break;
+    skillLines.push(line.replace(/^\s*[•*–-]\s*/, ''));
+  }
+  const relevant = text.match(/\brelevant\s+experience\s*[:–-]?\s*(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\b/i)?.[1]
+    ?? text.match(/\b(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?relevant experience\b/i)?.[1];
+  const currentCtc = text.match(/\bcurrent\s+ctc\s*[:–-]?\s*(\d+(?:\.\d+)?)\s*lpa\b/i)?.[1];
+  const expectedCtc = text.match(/\bexpected\s+ctc\s*[:–-]?\s*(\d+(?:\.\d+)?)\s*lpa\b/i)?.[1];
   return {
     name:                regexName(text),
     email:               regexEmail(text),
     phone:               regexPhone(text),
     linkedin_url:        regexLinkedIn(text),
     github_url:          regexGithub(text),
-    experience:          regexExperience(text),
+    experience:          regexExperience(text.replace(/\brelevant\s+experience\s*[:–-]?\s*\d+(?:\.\d+)?\s*\+?\s*(?:years?|yrs?)\b/gi, '')),
+    relevant_experience: relevant == null ? null : Number(relevant),
+    gender: gender ? gender[0].toUpperCase() + gender.slice(1).toLowerCase() : null,
+    notice_period_serving: serving ? serving.toLowerCase() === 'yes'
+      : /\bnot\s+(?:currently\s+)?serving\s+(?:a\s+|the\s+)?notice period\b/i.test(text) ? false
+        : /\b(?:currently serving|already serving)\s+(?:my\s+|a\s+|the\s+)?notice period\b|\bnotice period\s*:\s*(?:currently\s+)?serving\b/i.test(text) ? true : null,
+    last_working_day: text.match(/\blast working (?:day|date)\s*[:–-]\s*(\d{4}-\d{2}-\d{2})\b/i)?.[1] || null,
     notice_period_days:  regexNoticePeriod(text),
-    skills: [], education: [], work_experience: [], companies: [],
+    skills: [...new Set(skillLines.join('\n').split(/[,;|\n]/).map(skill => skill.trim()).filter(Boolean))],
+    education: [], work_experience: [], companies: [],
     summary: null, location: null, current_role: null, current_company: null,
-    current_ctc_annual: null, expected_ctc_annual: null,
+    current_ctc_annual: currentCtc == null ? null : Math.round(Number(currentCtc) * 100000),
+    expected_ctc_annual: expectedCtc == null ? null : Math.round(Number(expectedCtc) * 100000),
     certifications: [], languages: [],
   };
 }
@@ -202,9 +240,13 @@ function normalizeValue(value, type) {
   if (value === undefined || value === '') return type === 'array' ? [] : null;
   if (value === null) return type === 'array' ? [] : null;
   switch (type) {
-    case 'number':  return Number(value) || 0;
+    case 'number':  return Number.isFinite(Number(value)) ? Number(value) : null;
     case 'array':   return Array.isArray(value) ? value : [value];
-    case 'boolean': return Boolean(value);
+    case 'boolean':
+      if (typeof value === 'boolean') return value;
+      if (/^(?:true|yes)$/i.test(value)) return true;
+      if (/^(?:false|no)$/i.test(value)) return false;
+      return null;
     default:        return value;
   }
 }
@@ -228,13 +270,18 @@ async function parseResume(buffer, mimeType, fileName) {
   const parserFields = await loadParserFields();
   const resumeHash   = sha256(buffer);
   const rawText      = await extractText(buffer, mimeType, fileName);
-  let ai = await parseWithOpenAI(rawText, parserFields);
-  if (!ai || Object.keys(ai).length === 0) ai = regexFallback(rawText);
-  const parsed = mapDynamicFields(ai, parserFields);
+  if (!rawText) throw ApiError.badRequest('No readable text was found. Upload a text-based PDF or DOCX.');
+  const fallback = mapDynamicFields(regexFallback(rawText), parserFields);
+  const ai = await parseWithOpenAI(rawText, parserFields);
+  const extracted = mapDynamicFields(ai || {}, parserFields);
+  const parsed = { ...fallback };
+  for (const [field, value] of Object.entries(extracted)) {
+    if (value != null && (!Array.isArray(value) || value.length)) parsed[field] = value;
+  }
   validateParsedData(parsed, parserFields);
   parsed.rawText    = rawText;
   parsed.resumeHash = resumeHash;
-  parsed.parsedBy   = getOpenAI() ? 'openai' : 'regex';
+  parsed.parsedBy   = ai && Object.keys(ai).length ? 'openai' : 'regex';
   return parsed;
 }
 /* ── Scoring ── */

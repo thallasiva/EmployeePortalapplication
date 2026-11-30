@@ -15,6 +15,8 @@ const ALL_ROLES = [ROLE_ADMIN, ROLE_EMPLOYEE, ROLE_REPORTING_MANAGER, ROLE_RECRU
 const BACKEND_ROLE_MAP = Object.freeze({
   SUPERADMIN: ROLE_ADMIN,
   COMPANYADMIN: ROLE_ADMIN,
+  REGIONALADMIN: ROLE_ADMIN,
+  BRANCHADMIN: ROLE_ADMIN,
   ADMIN: ROLE_ADMIN,
   HRHEAD: ROLE_ADMIN,
   HRMANAGER: ROLE_ADMIN,
@@ -22,6 +24,7 @@ const BACKEND_ROLE_MAP = Object.freeze({
   RECRUITERTEAMLEAD: ROLE_RECRUITER_LEAD,
   RECRUITER: ROLE_RECRUITER,
   REPORTINGMANAGER: ROLE_REPORTING_MANAGER,
+  TEAMLEAD: ROLE_REPORTING_MANAGER,
   EMPLOYEE: ROLE_EMPLOYEE
 });
 const ROLE_PRIORITY = [
@@ -61,12 +64,17 @@ export function resolveRoleForUser(user) {
   return normalizeRole(user.role);
 }
 export function getHomePath(user) {
+  if (isPlatformSuperAdmin(user)) return "/platform";
   const role = resolveRoleForUser(user);
   if (role === ROLE_ADMIN) return "/dashboard";
   if (role === ROLE_REPORTING_MANAGER) return "/manager";
   if (role === ROLE_RECRUITER_LEAD || role === ROLE_RECRUITER) return "/recruiter/recruitment";
   if (role === ROLE_EMPLOYEE) return "/employee/home";
   return "/login";
+}
+export function isPlatformSuperAdmin(user) {
+  return Boolean(user?.roles?.some((role) => role.roleKey === "SUPER_ADMIN"
+    && role.scopes?.some((scope) => scope.scope_type === "GLOBAL")));
 }
 export function isAdmin(user) {
   return resolveRoleForUser(user) === ROLE_ADMIN;

@@ -180,6 +180,22 @@ function startCronJobs() {
     const cron = require('node-cron');
     const leaveService = require('./services/leaveRequest.service');
     const recruitmentReminderSvc = require('./services/recruitment/recruitmentReminder.service');
+    const phoneInterviewSvc = require('./services/recruitment/phoneInterview.service');
+    const bulkResumeSvc = require('./services/recruitment/bulkResume.service');
+    cron.schedule('*/5 * * * * *', async () => {
+      try {
+        await bulkResumeSvc.processQueue();
+      } catch (error) {
+        if (error.code !== 'ER_NO_SUCH_TABLE') logger.warn('[CRON] Bulk resume processing failed:', error.code || error.name);
+      }
+    }, { noOverlap: true });
+    if (phoneInterviewSvc.getConfig()) cron.schedule('*/30 * * * * *', async () => {
+      try {
+        await phoneInterviewSvc.dispatchScheduled();
+      } catch (error) {
+        logger.warn('[CRON] Phone interview dispatch failed:', error.code || error.name);
+      }
+    }, { noOverlap: true });
     const { getSmtpReadiness } = require('./services/email.service');
     const notify = require('./services/mailNotify.service');
     const { callProcedure } = require('./config/db');

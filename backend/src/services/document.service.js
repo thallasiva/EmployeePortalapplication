@@ -1,5 +1,5 @@
 const BaseService = require('./base.service');
-const { callProcedure } = require('../config/db');
+const { callProcedure, query } = require('../config/db');
 class DocumentService extends BaseService {
   constructor() {
     super('documents', 'document_id', [
@@ -24,6 +24,19 @@ class DocumentService extends BaseService {
   async getDetails(id) {
     const results = await callProcedure('sp_get_document(?)', [id]);
     return (results[0] ?? [])[0] ?? null;
+  }
+  async listLibrary(companyId, limit, offset) {
+    const companyDocuments = `FROM documents document
+      JOIN employees uploader ON uploader.employee_id = document.uploaded_by
+      LEFT JOIN departments department ON department.department_id = uploader.department_id
+      WHERE COALESCE(uploader.company_id, department.company_id) = ?
+        AND document.visibility = 'all' AND document.employee_id IS NULL`;
+    const [rows, [count]] = await Promise.all([
+      query(`SELECT document.*, CONCAT_WS(' ', uploader.first_name, uploader.last_name) AS uploaded_by_name
+        ${companyDocuments} ORDER BY document.document_id DESC LIMIT ? OFFSET ?`, [companyId, limit, offset]),
+      query(`SELECT COUNT(*) AS total ${companyDocuments}`, [companyId]),
+    ]);
+    return { rows, total: count.total };
   }
 }
 module.exports = new DocumentService();

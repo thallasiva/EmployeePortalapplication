@@ -35,7 +35,9 @@ function RenderPage({
     case "reports":
       return <ReportsTab />;
     case "ai-interview":
-      return <AIInterviewSetup />;
+      return <AIInterviewSetup key="email" />;
+    case "phone-interview":
+      return <AIInterviewSetup key="phone" deliveryMethod="phone" />;
     default:
       if (roleId === 1) return <AdminDashboard />;
       if (roleId === 3 || roleId === 4) return <ManagerDashboard />;

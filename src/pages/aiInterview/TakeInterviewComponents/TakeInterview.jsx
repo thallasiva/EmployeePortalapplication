@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { AlertCircle, AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
-import { answerAIInterview, completeAIInterview, getAIInterviewSession, sendAIInterviewOtp, startAIInterview, logAIInterviewProctoring } from "../../../api/recruitment.api";
+import { answerAIInterview, completeAIInterview, getAIInterviewSession, requestAIInterviewIdentityReview, sendAIInterviewOtp, startAIInterview, logAIInterviewProctoring, updateAIInterviewOnlineIdentity } from "../../../api/recruitment.api";
 /* ─── Theme ──────────────────────────────────────────────────────────────── */
 import { C, speak, STYLE } from "./shared";
 import { InterviewRoom } from "./InterviewRoom";
@@ -21,6 +21,10 @@ function TakeInterview() {
   const [stream, setStream] = useState(null);
   const [cameraStatus, setCameraStatus] = useState({});
   const [cameraBusy, setCameraBusy] = useState(false);
+  const [identityBusy, setIdentityBusy] = useState(false);
+  const [identityReviewChecked, setIdentityReviewChecked] = useState(false);
+  const [onlineConsent, setOnlineConsent] = useState(false);
+  const [onlineStatus, setOnlineStatus] = useState("");
   const streamRef = useRef(null);
   const cameraRequestRef = useRef(0);
   const [aiSpeaking, setAiSpeaking] = useState(false);
@@ -51,16 +55,26 @@ function TakeInterview() {
     };
   }, []);
   useEffect(() => {
+    let active = true;
+    setScreen("loading");
+    setDevCode("");
+    setOnlineConsent(false);
+    setOnlineStatus("");
+    setIdentityReviewChecked(false);
     getAIInterviewSession(token).then(async data => {
+      if (!active) return;
       setSession(data);
       setRemaining(data.remainingSeconds || data.durationSeconds || 0);
       const otpRes = await sendAIInterviewOtp(token);
+      if (!active) return;
       if (otpRes?.devMode && otpRes?.devCode) setDevCode(otpRes.devCode);
       setScreen("otp");
     }).catch(err => {
+      if (!active) return;
       setError(err?.response?.data?.message || "This interview link is invalid or expired.");
       setScreen("error");
     });
+    return () => { active = false; };
   }, [token]);
   // Tab-switch proctoring
   useEffect(() => {
@@ -93,11 +107,6 @@ function TakeInterview() {
     const tick = () => {
       const s = Math.max(0, Math.ceil((new Date(session.expiresAt).getTime() - Date.now()) / 1000));
       setRemaining(s);
-      if (!s) {
-        completeAIInterview(token).catch(() => {});
-        endStream();
-        setScreen("done");
-      }
     };
     tick();
     const id = setInterval(tick, 1000);
@@ -172,6 +181,37 @@ function TakeInterview() {
       setError("Could not request camera review. Try again.");
     } finally {
       setCameraBusy(false);
+    }
+  }
+  async function handleIdentityReview() {
+    setIdentityBusy(true);
+    setIdentityReviewChecked(false);
+    setError("");
+    try {
+      if (!session.identityReviewRequested) await requestAIInterviewIdentityReview(token);
+      const current = await getAIInterviewSession(token);
+      setSession(current);
+      if (current.identityVerificationRequired === false || current.identityVerified || current.started) setScreen("join");
+      else if (session.identityReviewRequested) setIdentityReviewChecked(true);
+    } catch (err) {
+      setError(err?.response?.data?.message || "Unable to check identity review. Try again.");
+    } finally {
+      setIdentityBusy(false);
+    }
+  }
+  async function handleOnlineIdentity() {
+    setIdentityBusy(true);
+    setError("");
+    try {
+      const action = session.onlineIdentityRequested ? "check" : "start";
+      const { status } = await updateAIInterviewOnlineIdentity(token, action, onlineConsent);
+      setOnlineStatus(status);
+      setSession(previous => ({ ...previous, onlineIdentityRequested: true }));
+      if (status === "verified") setScreen("join");
+    } catch (err) {
+      setError(err?.response?.data?.message || "Unable to check online verification. Try again.");
+    } finally {
+      setIdentityBusy(false);
     }
   }
   const handleIntroDone = useCallback(() => {
@@ -313,8 +353,43 @@ function TakeInterview() {
   if (screen === "join") return <JoinScreen session={session} error={error} stream={stream}
     cameraStatus={cameraStatus} cameraBusy={cameraBusy} onFaceStatus={setCameraStatus}
     onCameraRetry={requestCamera} onManualReview={requestManualCameraReview} onJoin={() => setScreen("intro")} />;
-  if (screen === "otp") return <OtpScreen email={session?.candidateEmail} token={token} devCode={devCode} onVerify={() => setScreen("join")} />;
+  if (screen === "otp") return <OtpScreen email={session?.candidateEmail} token={token} devCode={devCode}
+    onVerify={() => setScreen(session?.identityVerificationRequired === false || session?.identityVerified || session?.started ? "join" : "identity")} />;
+  if (screen === "identity") return (
+    <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", background: C.bg, color: C.text, padding: 24 }}>
+      <section style={{ maxWidth: 440, background: C.card, border: `1px solid ${C.border}`, borderRadius: 22, padding: 32 }}>
+        <h1>Verify your identity</h1>
+        {session.onlineIdentityAvailable && (
+          <div>
+            {session.onlineIdentityRequested ? (
+              <p role="status">{onlineStatus === "failed"
+                ? "Online verification was unsuccessful. You can request recruiter verification below."
+                : onlineStatus === "unavailable"
+                  ? "The online request is unavailable. Try checking again or request recruiter verification."
+                  : "Open the verification link Digio sends to your email, then return here to check the result."}</p>
+            ) : (
+              <label style={{ display: "block", marginBottom: 12 }}>
+                <input type="checkbox" checked={onlineConsent} onChange={event => setOnlineConsent(event.target.checked)} />
+                {" I agree to share my name and email with Digio for interview identity verification. Digio will ask for Aadhaar information and a live camera capture to check my identity, face match, and liveness. HRMS receives the verification result. I can choose recruiter verification instead."}
+              </label>
+            )}
+            <button type="button" disabled={identityBusy || (!session.onlineIdentityRequested && !onlineConsent)} onClick={handleOnlineIdentity}>
+              {session.onlineIdentityRequested ? "Check online verification" : "Send Digio verification link"}
+            </button>
+          </div>
+        )}
+        <p>{session.identityReviewRequested
+          ? "Your review is pending. Contact your recruiter to arrange an identity check, then return here to check for approval."
+          : "Ask your recruiter to verify your identity before you start. You can use an alternative form of identification to Aadhaar."}</p>
+        {error && <p role="alert">{error}</p>}
+        {identityReviewChecked && <p role="status">Still awaiting recruiter approval.</p>}
+        <button type="button" disabled={identityBusy} onClick={handleIdentityReview}>
+          {identityBusy ? "Please wait…" : session.identityReviewRequested ? "Check approval" : "Request recruiter verification"}
+        </button>
+      </section>
+    </main>
+  );
   if (screen === "intro") return <AiSpeakingIntro session={session} onSkip={handleIntroDone} onStart={handleIntroDone} />;
-  return <InterviewRoom token={token} question={question} sessionInfo={session} remaining={remaining} stream={stream} aiSpeaking={aiSpeaking} violations={violations} maxViolations={MAX_VIOLATIONS} tabWarning={tabWarning} onDismissWarning={() => setTabWarning(false)} offline={offline} onAnswer={handleAnswer} onFinish={handleFinish} />;
+  return <InterviewRoom key={question?.id} token={token} question={question} sessionInfo={session} remaining={remaining} stream={stream} aiSpeaking={aiSpeaking} violations={violations} maxViolations={MAX_VIOLATIONS} tabWarning={tabWarning} onDismissWarning={() => setTabWarning(false)} offline={offline} onAnswer={handleAnswer} onFinish={handleFinish} />;
 }
 export { TakeInterview };

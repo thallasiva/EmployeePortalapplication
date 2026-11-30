@@ -11,6 +11,7 @@ import EmployeeSearchBar from "./components/EmployeeSearchBar";
 import TeamsSearchBar from "./components/TeamsSearchBar";
 import TeamGroupedView from "./components/TeamGroupedView";
 import FilterPill from "./components/FilterPill";
+import BulkBranchTransfer from "./components/BulkBranchTransfer";
 export default function Employee() {
   const {
     csvInputRef,
@@ -31,6 +32,7 @@ export default function Employee() {
     handleCsvImport,
     handleCsvExport,
     employees,
+    refreshEmployees,
   } = useEmployeeData();
   const {
     paged: pagedEmployees,
@@ -54,6 +56,7 @@ export default function Employee() {
       />
       {selectedTab === "All" && (
         <div className="space-y-3">
+          <BulkBranchTransfer employees={filteredEmployees} onComplete={refreshEmployees} />
           <EmployeeSearchBar
             search={search}
             onSearchChange={setSearch}

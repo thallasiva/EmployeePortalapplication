@@ -1,13 +1,16 @@
-import React from "react";
+import React, { useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import { PageHeader, Btn } from "../shared";
 import { useCandidatesData } from "./hooks/useCandidatesData";
 import StatusStrips from "./components/StatusStrips";
 import CandidateTable from "./components/CandidateTable";
 import AddCandidateWizard from "./components/AddCandidateWizard";
+import BulkResumeImport from "./components/BulkResumeImport";
 import CandidateProfileModal from "./components/CandidateProfileModal";
 import "./constants";
 export default function CandidatesPage({ role }) {
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [resumeImport, setResumeImport] = useState(null);
   const {
     candidates, jobs, recruiters, loading, filtered,
     search, filterStatus, filterJob, filterSkill, filterRole, filterSource, minExperience, maxExperience,
@@ -17,6 +20,12 @@ export default function CandidatesPage({ role }) {
     setAddOpen, setDetail,
     loadCandidates, updateStatus,
   } = useCandidatesData({ role });
+  const openJobs = jobs.filter((job) => !job.assignment_status || job.assignment_status === "Open");
+  function closeCandidate() {
+    setAddOpen(false);
+    if (resumeImport) setBulkOpen(true);
+    setResumeImport(null);
+  }
   return (
     <div>
       <PageHeader
@@ -26,6 +35,7 @@ export default function CandidatesPage({ role }) {
         action={
           <div className="flex gap-2">
             <Btn variant="secondary" icon={<RefreshCw size={14} />} onClick={loadCandidates} />
+            <Btn variant="secondary" onClick={() => setBulkOpen(true)}>Bulk CV import</Btn>
             <Btn icon={<Plus size={16} />} onClick={() => setAddOpen(true)}>Add Candidate</Btn>
           </div>
         } />
@@ -45,13 +55,21 @@ export default function CandidatesPage({ role }) {
         setMinExperience={setMinExperience} setMaxExperience={setMaxExperience}
         setDetail={setDetail} updateStatus={updateStatus}
         tableRef={tableRef} />
-      <AddCandidateWizard
+      <BulkResumeImport open={bulkOpen} jobs={openJobs} onClose={() => setBulkOpen(false)}
+        onAddCandidate={(parsed, jobId) => {
+          setResumeImport({ parsed, jobId });
+          setBulkOpen(false);
+          setAddOpen(true);
+        }} />
+      <AddCandidateWizard key={resumeImport ? "bulk" : "single"}
         open={addOpen}
-        onClose={() => setAddOpen(false)}
-        jobs={jobs.filter((j) => !j.assignment_status || j.assignment_status === "Open")}
+        onClose={closeCandidate}
+        jobs={openJobs}
         recruiters={recruiters}
         isRecruiter={isRecruiter}
-        onSuccess={() => { setAddOpen(false); loadCandidates(); }} />
+        initialImport={resumeImport}
+        onBulkImport={() => { closeCandidate(); setBulkOpen(true); }}
+        onSuccess={() => { closeCandidate(); loadCandidates(); }} />
       <CandidateProfileModal
         detail={detail} role={role}
         isAdmin={isAdmin} isTL={isTL} isHRMgr={isHRMgr} isRecruiter={isRecruiter}

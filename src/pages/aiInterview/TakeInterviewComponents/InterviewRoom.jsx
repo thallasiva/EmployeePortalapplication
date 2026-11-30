@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Clock, ArrowRight, Code2, ListChecks, MessageCircle, Mic, MicOff, Phone, Eye, EyeOff, WifiOff, Save, SkipForward } from "lucide-react";
 import { saveAIInterviewDraft } from "../../../api/recruitment.api";
 /* ─── Theme ──────────────────────────────────────────────────────────────── */
-import { C, Recognition, formatTime, STAGE_LABELS, TYPE_TIME } from "./shared";
+import { C, Recognition, formatTime, speak, STAGE_LABELS, TYPE_TIME } from "./shared";
 import { AiAvatar } from "./AiAvatar";
 import { QuestionTimerBar } from "./QuestionTimerBar";
 import { SkipRing } from "./SkipRing";
@@ -32,166 +32,213 @@ function InterviewRoom({
   const [codeAnswer, setCodeAnswer] = useState("// Write your code here\n");
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState("");
+  const [voiceError, setVoiceError] = useState(Recognition ? "" : "Voice transcription is unavailable in this browser. Type your answer.");
   const [faceStatus, setFaceStatus] = useState({});
   const [draftSaved, setDraftSaved] = useState(false);
-  const [qSecs, setQSecs] = useState(0); // per-question countdown
+  const [qSecs, setQSecs] = useState(0);
   const [quickSkipSecs, setQuickSkipSecs] = useState(0);
+  const [wrappingUp, setWrappingUp] = useState(false);
   const recognitionRef = useRef(null);
   const answerRef = useRef("");
-  const mcqAnswerRef = useRef("");
-  const codeAnswerRef = useRef(codeAnswer);
-  const answerPresentRef = useRef(false);
+  const interimRef = useRef("");
+  const speechActive = useRef(false);
+  const lastSpeechAt = useRef(0);
+  const heardSpeech = useRef(false);
+  const listeningSince = useRef(0);
+  const voiceFailed = useRef(!Recognition);
+  const autoListen = useRef(true);
   const draftTimer = useRef(null);
-  const qTimer = useRef(null);
-  const skippedRef = useRef(false);
-  const qTimeTotalRef = useRef(0);
+  const draftFeedbackTimer = useRef(null);
+  const recognitionRestart = useRef(null);
+  const submitted = useRef(false);
+  const answerHandler = useRef(onAnswer);
+  answerHandler.current = onAnswer;
   const qType = question?.type?.toUpperCase() || "TEXT";
-  const isMCQ = qType === "MCQ" || Array.isArray(question?.options) && question.options.length;
+  const isMCQ = qType === "MCQ" || (Array.isArray(question?.options) && question.options.length > 0);
   const isCode = qType === "CODING" || qType === "CODE";
+  const isVoiceQuestion = !isCode && !isMCQ;
   const qNum = question?.questionNumber || 1;
   const qTotal = sessionInfo?.totalQuestions || null;
   const qId = String(question?.id || question?.questionNumber || qNum);
-  const quickSkipTotal = Number(sessionInfo?.quickResponseTimeoutSeconds ?? 20);
-  const hasAnswer = isMCQ ? Boolean(mcqAnswer) : isCode ? Boolean(codeAnswer.trim() && codeAnswer.trim() !== "// Write your code here") : Boolean(textAnswer.trim());
-  answerPresentRef.current = hasAnswer;
-  mcqAnswerRef.current = mcqAnswer;
-  codeAnswerRef.current = codeAnswer;
-  // Per-question time limit: use question.timeLimit if set, else type default
-  const getQTime = () => {
-    if (question?.timeLimit && Number(question.timeLimit) > 0) return Number(question.timeLimit);
-    if (isCode) return question?.problemSize === "large" ? 1200 : TYPE_TIME.CODING;
-    if (qType === "SCENARIO" || question?.stage === "scenario") return TYPE_TIME.SCENARIO;
-    if (qType === "SYSTEM_DESIGN" || question?.stage === "system_design") return TYPE_TIME.SYSTEM_DESIGN;
-    if (isMCQ) return TYPE_TIME.MCQ;
-    return TYPE_TIME.TEXT;
-  };
-  // ── Reset + start countdown on each new question ────────────────────────
-  useEffect(() => {
-    const savedDraft = question?.draft || "";
-    setTextAnswer(isCode || isMCQ ? "" : savedDraft);
-    setMcqAnswer(isMCQ ? savedDraft : "");
-    setCodeAnswer(isCode ? savedDraft || "// Write your code here\n" : "// Write your code here\n");
-    setInterim("");
-    setDraftSaved(false);
-    skippedRef.current = false;
-    answerRef.current = isCode || isMCQ ? "" : savedDraft;
-    setQuickSkipSecs(quickSkipTotal);
-    const limit = getQTime();
-    qTimeTotalRef.current = limit;
-    setQSecs(limit);
-    clearInterval(qTimer.current);
-    qTimer.current = setInterval(() => {
-      setQSecs(s => {
-        if (s <= 1) {
-          clearInterval(qTimer.current);
-          if (!skippedRef.current) {
-            skippedRef.current = true;
-            // for coding: submit whatever they wrote; others: mark skipped
-            const ans = answerPresentRef.current ? isMCQ ? mcqAnswerRef.current : isCode ? codeAnswerRef.current : answerRef.current : "(skipped — question time expired)";
-            onAnswer(ans, qId);
-          }
-          return 0;
-        }
-        return s - 1;
-      });
-    }, 1000);
-    return () => clearInterval(qTimer.current);
-  }, [qId, quickSkipTotal]); // eslint-disable-line
-  // Keep a ref of codeAnswer for use inside the timer callback
-  useEffect(() => {
-    codeAnswerRef.current = codeAnswer;
-  }, [codeAnswer]);
-  useEffect(() => {
-    answerRef.current = textAnswer;
-  }, [textAnswer]);
-  useEffect(() => {
-    if (quickSkipTotal <= 0 || aiSpeaking || quickSkipSecs <= 0) return undefined;
-    const timer = setInterval(() => {
-      if (answerPresentRef.current) return;
-      setQuickSkipSecs(seconds => {
-        if (seconds <= 1) {
-          clearInterval(timer);
-          if (!skippedRef.current) {
-            skippedRef.current = true;
-            stopListening();
-            onAnswer("(auto-skipped — no response)", qId);
-          }
-          return 0;
-        }
-        return seconds - 1;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [qId, quickSkipTotal, aiSpeaking, quickSkipSecs === 0]); // eslint-disable-line
-  function scheduleDraft(val) {
+  const quickSkipTotal = Number(sessionInfo?.quickResponseTimeoutSeconds ?? 10);
+  const qTimeTotal = Number(question?.timeLimit) || (
+    isCode ? (question?.problemSize === "large" ? 1200 : TYPE_TIME.CODING)
+      : qType === "SCENARIO" || question?.stage === "scenario" ? TYPE_TIME.SCENARIO
+      : qType === "SYSTEM_DESIGN" || question?.stage === "system_design" ? TYPE_TIME.SYSTEM_DESIGN
+      : isMCQ ? TYPE_TIME.MCQ : TYPE_TIME.TEXT
+  );
+
+  function currentAnswer() {
+    const answer = [answerRef.current, interimRef.current].filter(Boolean).join(" ").trim();
+    return isCode && answer === "// Write your code here" ? "" : answer;
+  }
+
+  function scheduleDraft(value) {
     clearTimeout(draftTimer.current);
     draftTimer.current = setTimeout(async () => {
-      try {
-        await saveAIInterviewDraft(token, qId, val);
-        setDraftSaved(true);
-        setTimeout(() => setDraftSaved(false), 2000);
-      } catch (_) {}
-    }, 2000);
+      await saveAIInterviewDraft(token, qId, value);
+      if (submitted.current) return;
+      setDraftSaved(true);
+      clearTimeout(draftFeedbackTimer.current);
+      draftFeedbackTimer.current = setTimeout(() => setDraftSaved(false), 2000);
+    }, 1000);
   }
-  function getAnswer() {
-    if (isMCQ) return mcqAnswer;
-    if (isCode) return codeAnswer;
-    return textAnswer;
-  }
-  function canSubmit() {
-    return hasAnswer;
-  }
-  function handleSubmit() {
-    if (!canSubmit()) return;
-    stopListening();
-    skippedRef.current = true;
-    clearInterval(qTimer.current);
-    onAnswer(getAnswer(), qId);
-  }
-  function handleManualSkip() {
-    skippedRef.current = true;
-    clearInterval(qTimer.current);
-    stopListening();
-    onAnswer("(skipped by candidate)", qId);
-  }
-  function startListening() {
-    if (!Recognition || listening) return;
-    window.speechSynthesis?.cancel();
-    const rec = new Recognition();
-    rec.lang = "en-IN";
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.onresult = ev => {
-      let fin = "",
-        int = "";
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const t = ev.results[i][0].transcript;
-        if (ev.results[i].isFinal) fin += ` ${t}`;else int += ` ${t}`;
-      }
-      if (fin.trim()) {
-        answerRef.current = `${answerRef.current} ${fin}`.trim();
-        setTextAnswer(answerRef.current);
-        scheduleDraft(answerRef.current);
-      }
-      setInterim(int.trim());
-    };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => {
-      setListening(false);
-      setInterim("");
-    };
-    recognitionRef.current = rec;
-    rec.start();
-    setListening(true);
-  }
+
   function stopListening() {
-    try {
-      recognitionRef.current?.stop();
-    } catch (_) {}
+    autoListen.current = false;
+    clearTimeout(recognitionRestart.current);
+    const recognition = recognitionRef.current;
     recognitionRef.current = null;
+    speechActive.current = false;
+    recognition?.abort();
     setListening(false);
-    setInterim("");
   }
+
+  function submit(answer) {
+    if (submitted.current) return;
+    submitted.current = true;
+    clearTimeout(draftTimer.current);
+    stopListening();
+    answerHandler.current(answer, qId);
+  }
+
+  function startListening() {
+    if (!Recognition || recognitionRef.current || submitted.current) return;
+    autoListen.current = true;
+    const recognition = new Recognition();
+    recognitionRef.current = recognition;
+    recognition.lang = "en-IN";
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.onstart = () => {
+      if (recognitionRef.current !== recognition) return;
+      listeningSince.current ||= Date.now();
+      voiceFailed.current = false;
+      setVoiceError("");
+      setListening(true);
+    };
+    recognition.onspeechstart = () => {
+      if (recognitionRef.current !== recognition) return;
+      speechActive.current = true;
+      heardSpeech.current = true;
+      lastSpeechAt.current = Date.now();
+    };
+    recognition.onspeechend = () => {
+      if (recognitionRef.current !== recognition) return;
+      speechActive.current = false;
+      lastSpeechAt.current = Date.now();
+    };
+    recognition.onresult = event => {
+      if (recognitionRef.current !== recognition) return;
+      const finalParts = [];
+      const interimParts = [];
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        (result.isFinal ? finalParts : interimParts).push(result[0].transcript.trim());
+      }
+      if (finalParts.length || interimParts.length) heardSpeech.current = true;
+      lastSpeechAt.current = Date.now();
+      answerRef.current = [answerRef.current, ...finalParts].filter(Boolean).join(" ");
+      interimRef.current = interimParts.join(" ").trim();
+      setTextAnswer(answerRef.current);
+      setInterim(interimRef.current);
+      if (currentAnswer()) scheduleDraft(currentAnswer());
+    };
+    function showVoiceError() {
+      autoListen.current = false;
+      voiceFailed.current = true;
+      setVoiceError("Voice transcription stopped. Try the microphone again or type your answer.");
+    }
+    recognition.onerror = event => {
+      if (recognitionRef.current !== recognition || event.error === "no-speech") return;
+      showVoiceError();
+    };
+    recognition.onend = () => {
+      if (recognitionRef.current !== recognition) return;
+      recognitionRef.current = null;
+      speechActive.current = false;
+      setListening(false);
+      if (interimRef.current) {
+        answerRef.current = currentAnswer();
+        interimRef.current = "";
+        setTextAnswer(answerRef.current);
+        setInterim("");
+      }
+      if (autoListen.current) recognitionRestart.current = setTimeout(startListening, 250);
+    };
+    try {
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      showVoiceError();
+    }
+  }
+
+  useEffect(() => {
+    const draft = question?.draft || "";
+    answerRef.current = draft;
+    setTextAnswer(isVoiceQuestion ? draft : "");
+    setMcqAnswer(isMCQ ? draft : "");
+    setCodeAnswer(isCode && draft ? draft : "// Write your code here\n");
+  }, [question?.draft, isVoiceQuestion, isMCQ, isCode]);
+
+  useEffect(() => {
+    setQSecs(qTimeTotal);
+    if (aiSpeaking) return;
+    const startedAt = Date.now();
+    if (isVoiceQuestion) startListening();
+    let prompted = false;
+    const timer = setInterval(() => {
+      if (submitted.current) return;
+      const now = Date.now();
+      const seconds = Math.max(0, Math.ceil((startedAt + qTimeTotal * 1000 - now) / 1000));
+      setQSecs(seconds);
+      const answer = currentAnswer();
+      const noResponseStart = isVoiceQuestion ? listeningSince.current : startedAt;
+      const noResponseRemaining = quickSkipTotal > 0 && !answer && !heardSpeech.current
+        && (!isVoiceQuestion || !voiceFailed.current) && noResponseStart
+        ? Math.max(0, Math.ceil((noResponseStart + quickSkipTotal * 1000 - now) / 1000))
+        : null;
+      setQuickSkipSecs(noResponseRemaining ?? 0);
+      if (seconds === 0) {
+        submit(answer || "(skipped — question time expired)");
+      } else if (noResponseRemaining === 0) {
+        submit("(auto-skipped — no response)");
+      } else if (isVoiceQuestion && answer && heardSpeech.current && !speechActive.current
+        && !prompted && now - lastSpeechAt.current >= 5000) {
+        submit(answer);
+      } else if (isVoiceQuestion && heardSpeech.current && seconds <= 5 && !prompted) {
+        prompted = true;
+        stopListening();
+        setWrappingUp(true);
+        speak("Time is almost up. I will save your answer and move on.");
+      }
+    }, 200);
+    return () => {
+      clearInterval(timer);
+      clearTimeout(draftTimer.current);
+      clearTimeout(draftFeedbackTimer.current);
+      clearTimeout(recognitionRestart.current);
+      const recognition = recognitionRef.current;
+      recognitionRef.current = null;
+      recognition?.abort();
+    };
+  }, [aiSpeaking, isVoiceQuestion, qTimeTotal, quickSkipTotal, qId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function handleSubmit() {
+    const answer = currentAnswer();
+    if (answer) submit(answer);
+  }
+
+  function handleManualSkip() {
+    submit("(skipped by candidate)");
+  }
+
+  useEffect(() => {
+    if (remaining <= 0) submit(currentAnswer() || "(skipped — interview time expired)");
+  }, [remaining]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const canSubmit = () => Boolean(currentAnswer());
   const timeColor = remaining < 60 ? C.danger : remaining < 180 ? C.warn : C.muted;
   return <>
       {tabWarning && <TabWarningModal count={violations} maxWarnings={maxViolations} onDismiss={onDismissWarning} />}
@@ -355,20 +402,26 @@ function InterviewRoom({
             padding: "10px 14px",
             overflow: "auto"
           }}>
-              {!isCode && <QuestionTimerBar seconds={qSecs} total={qTimeTotalRef.current || TYPE_TIME.TEXT} label="Maximum time for this question" />}
+              {!isCode && <QuestionTimerBar seconds={qSecs} total={qTimeTotal} label="Maximum time for this question" />}
               {isCode ? <>
-                  <QuestionTimerBar seconds={qSecs} total={qTimeTotalRef.current || TYPE_TIME.CODING} label={question?.problemSize === "large" ? "Large coding time limit" : "Coding time limit"} />
+                  <QuestionTimerBar seconds={qSecs} total={qTimeTotal} label={question?.problemSize === "large" ? "Large coding time limit" : "Coding time limit"} />
                   <CodeEditor value={codeAnswer} onChange={v => {
+                answerRef.current = v;
                 setCodeAnswer(v);
                 scheduleDraft(v);
               }} language={question?.language || "javascript"} />
                 </> : isMCQ ? <>
                   <MCQOptions options={question.options} selected={mcqAnswer} onChange={v => {
+                answerRef.current = v;
                 setMcqAnswer(v);
                 scheduleDraft(v);
               }} />
                 </> : <div>
                   <textarea value={textAnswer + (interim ? ` ${interim}` : "")} onChange={e => {
+                stopListening();
+                interimRef.current = "";
+                setInterim("");
+                heardSpeech.current = false;
                 answerRef.current = e.target.value;
                 setTextAnswer(e.target.value);
                 scheduleDraft(e.target.value);
@@ -391,7 +444,7 @@ function InterviewRoom({
                 gap: 10,
                 marginTop: 8
               }}>
-                    <button onClick={listening ? stopListening : startListening} style={{
+                    <button type="button" aria-label={listening ? "Stop microphone" : "Start microphone"} disabled={!Recognition || aiSpeaking || wrappingUp} onClick={listening ? stopListening : startListening} style={{
                   background: listening ? C.danger : C.accent,
                   border: "none",
                   borderRadius: "50%",
@@ -413,6 +466,8 @@ function InterviewRoom({
                   fontSize: 12,
                   fontWeight: 600
                 }}><Mic size={12} aria-hidden="true" />Listening…</span>}
+                    {voiceError && <span role="status" style={{ color: C.warn, fontSize: 12 }}>{voiceError}</span>}
+                    {wrappingUp && <span role="status" style={{ color: C.warn, fontSize: 12 }}>Time is almost up. Saving your answer.</span>}
                     {draftSaved && <span style={{
                   display: "flex",
                   alignItems: "center",
@@ -464,7 +519,7 @@ function InterviewRoom({
           alignItems: "center",
           gap: 12
         }}>
-            {!canSubmit() && quickSkipTotal > 0 && quickSkipSecs > 0 && <div style={{
+            {!aiSpeaking && !canSubmit() && quickSkipTotal > 0 && quickSkipSecs > 0 && <div style={{
             display: "flex",
             alignItems: "center",
             gap: 6
@@ -477,6 +532,7 @@ function InterviewRoom({
                   {quickSkipSecs <= 5 ? `No answer detected. Auto-skip in ${quickSkipSecs}s.` : `Auto-skip if unanswered in ${quickSkipSecs}s.`}
                 </div>
               </div>}
+            {!aiSpeaking && voiceError && <button type="button" onClick={handleManualSkip}>Skip question</button>}
             <button onClick={handleSubmit} disabled={!canSubmit()} className="btn-primary" style={{
             padding: "10px 28px",
             fontSize: 14

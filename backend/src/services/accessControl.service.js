@@ -552,6 +552,84 @@ async function replaceUserRoles(actor, targetUserId, roleAssignments, auditConte
   return getUserAccess(targetUserId);
 }
 
+async function assignEmployeeRole(actor, employeeId, roleId, auditContext = {}) {
+  const [role] = await query('SELECT role_key, role_name FROM roles WHERE role_id = ?', [roleId]);
+  if (!role) throw ApiError.notFound('Role not found');
+  if (!isSuperAdmin(actor) && (role.role_key === 'SUPER_ADMIN' || role.role_name === 'Admin')) {
+    throw ApiError.forbidden('Only a Super Admin can assign this role');
+  }
+  const [target] = await query(
+    `SELECT u.user_id, e.office_id, COALESCE(e.company_id, d.company_id) AS company_id,
+            o.region_id, e.department_id
+       FROM users u JOIN employees e ON e.employee_id = u.employee_id
+       LEFT JOIN departments d ON d.department_id = e.department_id
+       LEFT JOIN offices o ON o.office_id = e.office_id
+       WHERE e.employee_id = ? LIMIT 1`, [employeeId]
+  );
+  if (!target) throw ApiError.notFound('No user account linked to this employee');
+  await assertEmployeeScope(actor, employeeId);
+  const key = role.role_key || role.role_name.toUpperCase().replace(/ /g, '_');
+  let scope;
+  if (key === 'SUPER_ADMIN') scope = { scope_type: 'GLOBAL' };
+  else {
+    if (!target.company_id) throw ApiError.conflict('Assign a company to the employee first');
+    scope = { company_id: target.company_id };
+    if (key === 'EMPLOYEE') scope.scope_type = 'SELF';
+    else if (['REPORTING_MANAGER', 'TEAM_LEAD', 'ASSOCIATE_MANAGER'].includes(key)) scope.scope_type = 'TEAM';
+    else if (['ADMIN', 'COMPANY_ADMIN', 'HR_HEAD'].includes(key)) scope.scope_type = 'COMPANY';
+    else if (key === 'REGIONAL_ADMIN') {
+      if (!target.region_id) throw ApiError.conflict('Assign the employee to a branch with a region first');
+      Object.assign(scope, { scope_type: 'REGION', region_id: target.region_id });
+    } else if (key === 'DEPARTMENT_MANAGER') {
+      if (!target.department_id) throw ApiError.conflict('Assign a department to the employee first');
+      Object.assign(scope, { scope_type: 'DEPARTMENT', department_id: target.department_id });
+    } else {
+      if (!target.office_id) throw ApiError.conflict('Assign a branch to the employee first');
+      Object.assign(scope, { scope_type: 'BRANCH', branch_id: target.office_id });
+    }
+  }
+  const scopes = [scope];
+  await assertRoleAssignmentAllowed(actor, target.user_id, roleId, scopes);
+  await withTransaction(async (conn) => {
+    const [[employee]] = await conn.query(
+      `SELECT e.office_id, e.department_id, COALESCE(e.company_id, d.company_id) AS company_id, o.region_id
+         FROM employees e LEFT JOIN departments d ON d.department_id = e.department_id
+         LEFT JOIN offices o ON o.office_id = e.office_id WHERE e.employee_id = ? FOR UPDATE`, [employeeId]
+    );
+    if (!employee || ['office_id', 'department_id', 'company_id', 'region_id'].some((field) => Number(employee[field]) !== Number(target[field]))) {
+      throw ApiError.conflict('Employee assignment changed. Retry the role assignment');
+    }
+    const [[previous]] = await conn.query('SELECT user_role_id, is_active FROM user_roles WHERE user_id = ? AND role_id = ? FOR UPDATE', [target.user_id, roleId]);
+    if (previous && !previous.is_active) {
+      await conn.query('DELETE FROM user_role_scopes WHERE user_role_id = ?', [previous.user_role_id]);
+    }
+    await conn.query(
+      `INSERT INTO user_roles (user_id, role_id, is_active, assigned_by)
+       VALUES (?, ?, 1, ?) ON DUPLICATE KEY UPDATE is_active = 1, assigned_by = VALUES(assigned_by), updated_at = CURRENT_TIMESTAMP`,
+      [target.user_id, roleId, actor.userId]
+    );
+    const [[assignment]] = await conn.query('SELECT user_role_id FROM user_roles WHERE user_id = ? AND role_id = ?', [target.user_id, roleId]);
+    const [[existing]] = await conn.query(
+      `SELECT 1 FROM user_role_scopes WHERE user_role_id = ? AND scope_type = ?
+       AND branch_id <=> ? AND company_id <=> ? AND region_id <=> ? AND department_id <=> ? AND team_id IS NULL`,
+      [assignment.user_role_id, scope.scope_type, scope.branch_id ?? null, scope.company_id ?? null, scope.region_id ?? null, scope.department_id ?? null]
+    );
+    if (!existing) {
+      await conn.query(
+        `INSERT INTO user_role_scopes (user_role_id, scope_type, company_id, branch_id, region_id, department_id)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [assignment.user_role_id, scope.scope_type, scope.company_id ?? null, scope.branch_id ?? null, scope.region_id ?? null, scope.department_id ?? null]
+      );
+    }
+    await conn.query(
+      `INSERT INTO access_audit_logs (actor_user_id, target_user_id, role_id, action, details, ip_address, user_agent)
+       VALUES (?, ?, ?, 'ROLE_ASSIGNMENT_UPDATED', JSON_OBJECT('branch_id', ?), ?, ?)`,
+      [actor.userId, target.user_id, roleId, target.office_id, auditContext.ip || null, auditContext.userAgent || null]
+    );
+  });
+  return { role_id: roleId, scope };
+}
+
 async function listUsers(user) {
   const rows = await query(
     `SELECT u.user_id, u.employee_id, u.email, u.status, u.role_id,
@@ -676,6 +754,7 @@ module.exports = {
   getReportingTreeIds,
   assertRoleAssignmentAllowed,
   replaceUserRoles,
+  assignEmployeeRole,
   listUsers,
   listRoles,
   listPermissions,

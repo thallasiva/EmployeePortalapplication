@@ -11,6 +11,8 @@ const RoleAssignPanel = React.memo(function RoleAssignPanel({
   getRoleLabel,
   getRoleStyle
 }) {
+  const canSave = !saving && pickedRole !== selected?.role_id
+    && roles.some((role) => role.role_id === pickedRole);
   return (
     <div className="border border-gray-200 rounded-xl overflow-hidden bg-white">
       <div className="px-4 py-3.5 border-b border-gray-100 bg-gray-50">
@@ -44,7 +46,7 @@ const RoleAssignPanel = React.memo(function RoleAssignPanel({
             </div>
           </div>
           <div className="text-[11px] font-bold text-gray-500 uppercase tracking-widest mb-2.5">
-            Select New Role
+            System Roles
           </div>
           <div className="flex flex-col gap-2 mb-5">
             {roles.map((role) => {
@@ -65,6 +67,7 @@ const RoleAssignPanel = React.memo(function RoleAssignPanel({
                     type="radio"
                     name="role"
                     checked={isChecked}
+                    disabled={saving}
                     onChange={() => onPickRole(role.role_id)}
                     className="w-4 h-4 shrink-0"
                     style={{ accentColor: rc.color }}
@@ -87,11 +90,11 @@ const RoleAssignPanel = React.memo(function RoleAssignPanel({
           </div>
           <button
             onClick={onSave}
-            disabled={saving || !pickedRole || pickedRole === selected.role_id}
+            disabled={!canSave}
             className="w-full py-[11px] text-sm font-bold text-white rounded-lg transition-colors"
             style={{
-              background: saving || pickedRole === selected.role_id ? "#d1d5db" : "#e87500",
-              cursor: saving || pickedRole === selected.role_id ? "not-allowed" : "pointer"
+              background: canSave ? "#e87500" : "#d1d5db",
+              cursor: canSave ? "pointer" : "not-allowed"
             }}
           >
             {saving

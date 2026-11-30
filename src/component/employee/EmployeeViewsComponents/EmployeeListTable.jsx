@@ -14,6 +14,7 @@ function EmployeeListTable({
             <th className="emp-table__id">Employee Number</th>
             <th className="emp-table__sticky-col">Employee Name</th>
             <th>Department</th>
+            <th>Location</th>
             <th>Role</th>
             <th>Email</th>
             <th>Mobile</th>
@@ -70,6 +71,7 @@ function EmployeeListTable({
                 </div>
               </td>
               <td>{p.department_name || "—"}</td>
+              <td>{p.branch_name || p.location || "Unassigned"}</td>
               <td><span className="emp-table__role">{p.emp_job_title}</span></td>
               <td>{p.email}</td>
               <td>{p.mobile}</td>

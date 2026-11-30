@@ -30,6 +30,7 @@ export function useCreateJobForm() {
       !!(
         form.title &&
         form.client &&
+        form.companyDept.trim() &&
         form.positionType &&
         form.jobIdManual &&
         form.billRate &&
@@ -38,6 +39,7 @@ export function useCreateJobForm() {
         form.businessUnit &&
         form.vacancies &&
         form.country &&
+        form.experienceLevel &&
         form.skillSet &&
         form.description
       ),
@@ -52,7 +54,7 @@ export function useCreateJobForm() {
         const job = await createJob({
           title: form.title,
           client: form.client,
-          companyDept: form.companyDept || null,
+          companyDept: form.companyDept.trim(),
           jobIdManual: form.jobIdManual,
           billRate: Number(form.billRate),
           billCurrency: form.billCurrency,

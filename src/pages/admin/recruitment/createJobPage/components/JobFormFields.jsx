@@ -18,8 +18,8 @@ const JobFormFields = React.memo(function JobFormFields({ form, onChange }) {
         <input name="jobIdManual" value={form.jobIdManual} onChange={onChange} placeholder="e.g. JOB-2026-001"
           className="box-border w-full rounded-md border border-gray-300 bg-white px-2.5 py-2 text-[13px] text-gray-900 outline-none font-inherit" />
       </FRow>
-      <FRow label="Company / Department" optional>
-        <input name="companyDept" value={form.companyDept} onChange={onChange} placeholder="e.g. IT / Development"
+      <FRow label="Company / Department" required>
+        <input name="companyDept" required value={form.companyDept} onChange={onChange} placeholder="e.g. IT / Development"
           className="box-border w-full rounded-md border border-gray-300 bg-white px-2.5 py-2 text-[13px] text-gray-900 outline-none font-inherit" />
       </FRow>
       <FRow label="Bill Rate" required>

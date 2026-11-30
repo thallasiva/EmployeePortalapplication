@@ -3,8 +3,13 @@ import client from './client';
 const BASE = '/offices';
 
 export const listOffices = async () => {
-  const response = await client.get(BASE);
-  return response?.data?.data || [];
+  const first = await client.get(BASE);
+  const offices = [...(first.data?.data ?? [])];
+  for (let page = 2; page <= (first.data?.meta?.totalPages ?? 1); page += 1) {
+    const response = await client.get(BASE, { params: { page } });
+    offices.push(...(response.data?.data ?? []));
+  }
+  return offices;
 };
 
 export const createOffice = async (payload) => {

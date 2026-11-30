@@ -4,6 +4,7 @@ const { query } = require('../config/db');
 const accessControlService = require('../services/accessControl.service');
 const { isPlatformAdmin } = require('../utils/companyScope');
 const { isGlobalAccess, hasScopeAccess } = require('../utils/accessScope');
+const { permitsCompanyModule } = require('../utils/platformAccess');
 const COMPANY_MODULE_BY_PERMISSION = Object.freeze({
   attendance: 'attendance', leave: 'leave', payroll: 'payroll',
   employees: 'employees', reviews: 'performance', timesheets: 'timesheets',
@@ -14,12 +15,16 @@ const COMPANY_MODULE_BY_PERMISSION = Object.freeze({
 async function isCompanyModuleAllowed(user, moduleKey) {
   if (!moduleKey || isPlatformAdmin(user)) return true;
   if (!user?.companyId) throw ApiError.forbidden('Company context is required');
-  const rows = await query(
-    'SELECT enabled FROM company_modules WHERE company_id = ? AND module_key = ? LIMIT 1',
-    [user.companyId, moduleKey]
+  const [company] = await query(
+    `SELECT c.status AS company_status, m.enabled, s.status AS subscription_status,
+            s.expires_on < CURRENT_DATE() AS expired
+       FROM companies c
+       LEFT JOIN company_modules m ON m.company_id = c.company_id AND m.module_key = ?
+       LEFT JOIN platform_subscriptions s ON s.company_id = c.company_id
+      WHERE c.company_id = ? LIMIT 1`,
+    [moduleKey, user.companyId]
   );
-  // Missing rows retain compatibility for modules introduced after this migration.
-  return !rows.length || Number(rows[0].enabled) === 1;
+  return permitsCompanyModule(company);
 }
 
 function requireCompanyModule(moduleKey) {

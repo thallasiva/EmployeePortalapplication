@@ -1,13 +1,15 @@
-import React, { useState, useEffect } from "react";
-import { Bot, Send, Loader2, CheckCircle2 } from "lucide-react";
-import { createAIInterview, listAIInterviews, listCandidates, listJobs, uploadResumeMatch } from "../../../api/recruitment.api";
+import React, { useCallback, useState, useEffect } from "react";
+import { Bot, Phone, Send, Loader2, CheckCircle2 } from "lucide-react";
+import { approveAIInterviewIdentity, createAIInterview, getErrorMessage, getPhoneInterviewReadiness, listAIInterviews, listCandidates, listJobs, uploadResumeMatch } from "../../../api/recruitment.api";
 import { apiErrorToast, successToast, errorToast } from "../../../utils/ToastControllers";
 import { PRIMARY, LIGHT, BORDER } from "./shared";
 import { Field } from "./Field";
 import { Select } from "./Select";
 import { Btn } from "./Btn";
 import { ReportModal } from "./ReportModal";
-function AIInterviewSetup() {
+function AIInterviewSetup({ deliveryMethod = "email" }) {
+  const isPhone = deliveryMethod === "phone";
+  const InterviewIcon = isPhone ? Phone : Bot;
   const [tab, setTab] = useState("create"); // "create" | "list"
   // Form state
   const [candidates, setCandidates] = useState([]);
@@ -19,12 +21,16 @@ function AIInterviewSetup() {
     questionCount: 8,
     interviewMode: "balanced",
     followUpLimit: 2,
-    quickResponseTimeoutSeconds: 20
+    quickResponseTimeoutSeconds: 10,
+    identityVerificationRequired: false,
+    scheduledAt: ""
   });
   const [resumeFile, setResumeFile] = useState(null);
   const [resumeUploading, setResumeUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
+  const [scheduledPhone, setScheduledPhone] = useState("");
+  const [phoneReadiness, setPhoneReadiness] = useState("checking");
   const [createdSkillPlan, setCreatedSkillPlan] = useState([]);
   const [planNeedsReview, setPlanNeedsReview] = useState(false);
   const [planReviewReason, setPlanReviewReason] = useState("");
@@ -32,6 +38,15 @@ function AIInterviewSetup() {
   const [sessions, setSessions] = useState([]);
   const [loadingList, setLoadingList] = useState(false);
   const [reportSessionId, setReportSessionId] = useState(null);
+  const [approvingIdentity, setApprovingIdentity] = useState(null);
+  useEffect(() => {
+    if (!isPhone) return;
+    let active = true;
+    getPhoneInterviewReadiness()
+      .then(data => { if (active) setPhoneReadiness(data?.configured ? "ready" : "unconfigured"); })
+      .catch(() => { if (active) setPhoneReadiness("unknown"); });
+    return () => { active = false; };
+  }, [isPhone]);
   useEffect(() => {
     listCandidates({
       limit: 500
@@ -40,18 +55,37 @@ function AIInterviewSetup() {
       limit: 200
     }).then(r => setJobs(r?.data ?? [])).catch(() => {});
   }, []);
-  useEffect(() => {
-    if (tab === "list") loadSessions();
-  }, [tab]);
-  function loadSessions() {
+  const loadSessions = useCallback(() => {
     setLoadingList(true);
     listAIInterviews({
-      limit: 50
+      limit: 50,
+      deliveryMethod,
     }).then(r => setSessions(r?.data ?? [])).catch(err => apiErrorToast(err, "load interview sessions")).finally(() => setLoadingList(false));
+  }, [deliveryMethod]);
+  useEffect(() => {
+    if (tab === "list") loadSessions();
+  }, [tab, loadSessions]);
+  async function handleApproveIdentity(sessionId) {
+    if (!window.confirm("Have you verified this candidate’s identity using an approved method?")) return;
+    setApprovingIdentity(sessionId);
+    try {
+      await approveAIInterviewIdentity(sessionId);
+      successToast("Candidate identity verified.");
+      loadSessions();
+    } catch (err) {
+      apiErrorToast(err, "approve identity verification");
+    } finally {
+      setApprovingIdentity(null);
+    }
   }
   async function handleSend() {
     if (!form.candidateId || !form.jobReqId) {
       errorToast("Please select a candidate and a job");
+      return;
+    }
+    const scheduledAt = new Date(form.scheduledAt);
+    if (isPhone && (!Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() < Date.now() - 60000)) {
+      errorToast("Select a future date and time for the phone interview.");
       return;
     }
     setSending(true);
@@ -63,12 +97,16 @@ function AIInterviewSetup() {
         questionCount: Number(form.questionCount),
         interviewMode: form.interviewMode,
         followUpLimit: Number(form.followUpLimit),
-        quickResponseTimeoutSeconds: Number(form.quickResponseTimeoutSeconds)
+        quickResponseTimeoutSeconds: Number(form.quickResponseTimeoutSeconds),
+        identityVerificationRequired: !isPhone && form.identityVerificationRequired,
+        deliveryMethod,
+        ...(isPhone ? { scheduledAt: scheduledAt.toISOString() } : {})
       });
       setCreatedSkillPlan(created?.skillPlan?.skills ?? []);
       setPlanNeedsReview(Boolean(created?.skillPlan?.reviewRequired || created?.skillPlan?.skills?.some(skill => skill.reviewRequired)));
       setPlanReviewReason(created?.skillPlan?.reviewReason || "");
-      successToast("AI interview invitation sent to candidate!");
+      setScheduledPhone(isPhone ? scheduledAt.toLocaleString() : "");
+      successToast(isPhone ? "Phone interview scheduled." : "AI interview invitation sent to candidate!");
       setSent(true);
       setTimeout(() => {
         setSent(false);
@@ -80,11 +118,13 @@ function AIInterviewSetup() {
           questionCount: 8,
           interviewMode: "balanced",
           followUpLimit: 2,
-          quickResponseTimeoutSeconds: 20
+          quickResponseTimeoutSeconds: 10,
+          identityVerificationRequired: false,
+          scheduledAt: ""
         });
       }, 3000);
     } catch (e) {
-      errorToast(e?.message || "Failed to send invitation");
+      errorToast(getErrorMessage(e, isPhone ? "Could not schedule the phone interview" : "Failed to send invitation"));
     } finally {
       setSending(false);
     }
@@ -134,7 +174,7 @@ function AIInterviewSetup() {
         borderRadius: 12,
         padding: 10
       }}>
-          <Bot size={26} color={PRIMARY} />
+          <InterviewIcon size={26} color={PRIMARY} />
         </div>
         <div>
           <h1 style={{
@@ -142,13 +182,13 @@ function AIInterviewSetup() {
           fontSize: 22,
           fontWeight: 800,
           color: "#111827"
-        }}>AI Interview</h1>
+        }}>{isPhone ? "Phone Interview" : "AI Interview"}</h1>
           <p style={{
           margin: 0,
           color: "#6b7280",
           fontSize: 13
         }}>
-            Send AI-powered first-round screening to candidates — they answer at their own pace
+            {isPhone ? "Schedule automated calls and review candidate transcripts." : "Send candidates an AI interview link they can complete at their own pace."}
           </p>
         </div>
       </div>
@@ -161,10 +201,10 @@ function AIInterviewSetup() {
     }}>
         {[{
         key: "create",
-        label: "Send Invitation"
+        label: isPhone ? "Schedule Call" : "Send Invitation"
       }, {
         key: "list",
-        label: "Session History"
+        label: isPhone ? "Call History" : "Session History"
       }].map(t => <button key={t.key} onClick={() => setTab(t.key)} style={{
         padding: "9px 18px",
         border: "none",
@@ -194,13 +234,15 @@ function AIInterviewSetup() {
               <h3 style={{
           margin: "0 0 6px",
           color: "#166534"
-        }}>Invitation Sent!</h3>
+        }}>{scheduledPhone ? "Phone interview scheduled" : "Invitation Sent!"}</h3>
               <p style={{
           color: "#166534",
           fontSize: 14,
           margin: 0
         }}>
-                The candidate has received an email with their unique interview link (valid for 48 hours).
+                {scheduledPhone
+                  ? `The bot will call the candidate’s saved mobile number at ${scheduledPhone}.`
+                  : "The candidate has received an email with their unique interview link (valid for 48 hours)."}
               </p>
               {(createdSkillPlan.length > 0 || planNeedsReview) && <div style={{
           textAlign: "left",
@@ -233,7 +275,7 @@ function AIInterviewSetup() {
           fontWeight: 700,
           color: "#111827"
         }}>
-                Configure AI Interview
+                {isPhone ? "Schedule a phone interview" : "Configure AI Interview"}
               </h2>
               <Field label="Candidate *">
                 <Select value={form.candidateId} onChange={e => setForm(f => ({
@@ -330,6 +372,7 @@ function AIInterviewSetup() {
                     {[10, 20, 30, 45, 60].map(n => <option key={n} value={n}>{n} minutes</option>)}
                   </Select>
                 </Field>
+                {!isPhone && <>
                 <Field label="Interview style">
                   <Select value={form.interviewMode} onChange={e => setForm(f => ({
               ...f,
@@ -348,12 +391,13 @@ function AIInterviewSetup() {
                     {[0, 1, 2, 3, 4, 5].map(n => <option key={n} value={n}>{n} follow-up{n === 1 ? "" : "s"}</option>)}
                   </Select>
                 </Field>
+                </>}
                 <Field label="No-answer auto-skip timeout">
                   <Select value={form.quickResponseTimeoutSeconds} onChange={e => setForm(f => ({
               ...f,
               quickResponseTimeoutSeconds: Number(e.target.value)
             }))}>
-                    {[[20, "20 seconds — quick response"], [30, "30 seconds"], [45, "45 seconds"], [60, "60 seconds"], [90, "90 seconds — complex questions"], [120, "120 seconds — senior / deep dive"], [0, "Disabled — use full question timer"]].map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}
+                    {[[10, "10 seconds — quick response"], [20, "20 seconds"], [30, "30 seconds"], [45, "45 seconds"], [60, "60 seconds"], [90, "90 seconds — complex questions"], [120, "120 seconds — senior / deep dive"], [0, "Disabled — use full question timer"]].map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}
                   </Select>
                   <div style={{
               marginTop: 5,
@@ -364,8 +408,23 @@ function AIInterviewSetup() {
                   </div>
                 </Field>
               </div>
+              {isPhone ? (
+                <label style={{ display: "block", marginBottom: 16, fontSize: 13, color: "#374151" }}>
+                  Call date and time (local time)
+                  <input type="datetime-local" required value={form.scheduledAt} onChange={event => setForm(previous => ({
+                    ...previous, scheduledAt: event.target.value,
+                  }))} style={{ display: "block" }} />
+                  The bot calls the candidate’s saved mobile number and asks for consent before transcribing.
+                </label>
+              ) : <label style={{ display: "block", marginBottom: 16, fontSize: 13, color: "#374151" }}>
+                <input type="checkbox" checked={form.identityVerificationRequired} onChange={event => {
+                  const checked = event.target.checked;
+                  setForm(previous => ({ ...previous, identityVerificationRequired: checked }));
+                }} />
+                {" Require an identity check before the interview"}
+              </label>}
               {/* Info box */}
-              <div style={{
+              {!isPhone && <div style={{
           background: LIGHT,
           border: `1px solid ${BORDER}`,
           borderRadius: 10,
@@ -377,12 +436,17 @@ function AIInterviewSetup() {
                 <strong>How it works:</strong> the AI prepares a {form.questionCount}-question interview for the selected role.
                 Questions are calibrated to the candidate&apos;s experience, and follow-ups adapt to each response.
                 The candidate can speak or type answers; the recruiter receives the transcript and evaluation report.
-              </div>
-              <Btn loading={sending} onClick={handleSend}>
+              </div>}
+              {isPhone && phoneReadiness !== "ready" && <p role="status" style={{ margin: "0 0 12px", color: "#92400e" }}>
+                {phoneReadiness === "checking" ? "Checking phone calling setup…"
+                  : phoneReadiness === "unconfigured" ? "Phone calling is unavailable. Ask your administrator to configure the Twilio account, calling number, and public HTTPS callback URL."
+                    : "Could not check phone calling setup. Refresh the page to try again."}
+              </p>}
+              <Btn loading={sending} disabled={sending || (isPhone && phoneReadiness !== "ready")} onClick={handleSend}>
                 {sending ? <Loader2 size={15} style={{
             animation: "spin 1s linear infinite"
           }} /> : <Send size={15} />}
-                {sending ? "Sending…" : "Send AI Interview Invitation"}
+                {sending ? "Saving…" : isPhone ? "Schedule phone interview" : "Send AI Interview Invitation"}
               </Btn>
             </div>}
         </div>}
@@ -415,7 +479,7 @@ function AIInterviewSetup() {
         border: `1px dashed ${BORDER}`,
         borderRadius: 12
       }}>
-              No AI interview sessions yet. Send your first invitation above.
+              {isPhone ? "No phone interviews scheduled yet." : "No AI interview sessions yet. Send your first invitation above."}
             </div> : <div style={{
         display: "flex",
         flexDirection: "column",
@@ -443,7 +507,7 @@ function AIInterviewSetup() {
               color: "#6b7280",
               marginTop: 2
             }}>
-                      {s.job_title} · Sent {new Date(s.created_at).toLocaleDateString()}
+                      {s.job_title}{!isPhone && ` · Sent ${new Date(s.created_at).toLocaleDateString()}`}
                     </div>
                   </div>
                   <div style={{
@@ -451,6 +515,10 @@ function AIInterviewSetup() {
             alignItems: "center",
             gap: 10
           }}>
+                    {s.phone_status && <span>
+                      Phone · {s.phone_status.replace(/_/g, " ")}
+                      {s.phone_scheduled_at && ` · ${new Date(s.phone_scheduled_at).toLocaleString()}`}
+                    </span>}
                     {s.overall_score != null && <div style={{
               background: LIGHT,
               borderRadius: 8,
@@ -475,6 +543,12 @@ function AIInterviewSetup() {
               fontSize: 12,
               fontWeight: 600
             }}>{s.status}</span>
+                    {s.identity_verified_at && <span>Identity verified</span>}
+                    {s.status === "pending" && s.identity_verification_required === 1 && !s.identity_verified_at && s.identity_review_requested_at && (
+                      <Btn variant="ghost" disabled={approvingIdentity !== null} onClick={() => handleApproveIdentity(s.session_id)}>
+                        Confirm identity verified
+                      </Btn>
+                    )}
                     {s.status === "completed" && <Btn variant="ghost" onClick={() => setReportSessionId(s.session_id)} style={{
               padding: "5px 12px",
               fontSize: 13

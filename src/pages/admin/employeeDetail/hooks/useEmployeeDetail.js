@@ -191,6 +191,7 @@ export function useEmployeeDetail(id) {
   }, [form, bankForm, contForm, id]);
   return {
     employee, loading, saving, editMode,
+    refreshEmployee: async () => setEmployee(await getEmployee(id)),
     form, bankForm, contForm,
     formErrors, touched,
     departments, managers,

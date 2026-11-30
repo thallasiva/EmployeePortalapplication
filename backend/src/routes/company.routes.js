@@ -3,8 +3,10 @@ const controller = require('../controllers/company.controller');
 const validate = require('../middleware/validate');
 const Joi = require('joi');
 const { authenticate } = require('../middleware/auth');
-const { requirePermission } = require('../middleware/rbac');
+const { isMenuAllowed, requirePermission } = require('../middleware/rbac');
 const { requirePlatformAdmin } = require('../utils/companyScope');
+const ApiError = require('../utils/ApiError');
+const asyncHandler = require('../utils/asyncHandler');
 const router = express.Router();
 const companySchema = Joi.object({
   company_code: Joi.string().trim().max(32).pattern(/^[A-Za-z0-9_-]+$/).required(),
@@ -31,11 +33,29 @@ const modulesSchema = Joi.object({
   }).required()).min(1).required(),
 });
 router.use(authenticate);
-router.get('/', requirePermission('settings', 'view'), controller.list);
-router.get('/:id/modules', requirePermission('settings', 'view'), controller.getModules);
-router.put('/:id/modules', requirePermission('settings', 'edit'), validate(modulesSchema), controller.updateModules);
-router.get('/:id', requirePermission('settings', 'view'), controller.getOne);
+function requireCompanyProfileAccess(action) {
+  const checkSettings = requirePermission('settings', action);
+  return asyncHandler(async (req, res, next) => {
+    const { user } = req;
+    const companyId = req.params.id ?? req.query.company_id;
+    const adminCompanyIds = (user.roles || [])
+      .filter((role) => role.roleKey === 'COMPANY_ADMIN')
+      .flatMap((role) => role.scopes || [])
+      .filter((scope) => scope.scope_type === 'COMPANY' && scope.company_id != null)
+      .map((scope) => Number(scope.company_id));
+    if (!adminCompanyIds.length || (companyId != null && !adminCompanyIds.includes(Number(companyId)))) {
+      return checkSettings(req, res, next);
+    }
+    if (!await isMenuAllowed(user, 'employees')) throw ApiError.forbidden('The company menu is disabled for your role');
+    if (companyId == null) req.adminCompanyIds = [...new Set(adminCompanyIds)];
+    next();
+  });
+}
+router.get('/', requireCompanyProfileAccess('view'), controller.list);
+router.get('/:id/modules', requireCompanyProfileAccess('view'), controller.getModules);
+router.put('/:id/modules', requirePlatformAdmin, validate(modulesSchema), controller.updateModules);
+router.get('/:id', requireCompanyProfileAccess('view'), controller.getOne);
 router.post('/', requirePermission('settings', 'add'), requirePlatformAdmin, validate(companySchema), controller.create);
-router.put('/:id', requirePermission('settings', 'edit'), validate(companySchema.fork(['company_name', 'company_code'], (s) => s.optional())), controller.update);
+router.put('/:id', requireCompanyProfileAccess('edit'), validate(companySchema.fork(['company_name', 'company_code'], (s) => s.optional())), controller.update);
 router.delete('/:id', requirePermission('settings', 'delete'), controller.remove);
 module.exports = router;

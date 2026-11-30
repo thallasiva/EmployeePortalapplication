@@ -2,12 +2,25 @@ import { ERR } from "../../../../utils/toastMessages";
 import { apiErrorToast } from "../../../../utils/ToastControllers";
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { listEmployees, createEmployee } from "../../../../api/employee.api";
+import { listOffices } from "../../../../api/office.api";
 import { getErrorMessage } from "../../../../api/client";
 import { parseEmployeeCsv, mapCsvRowToEmployee } from "../../../../utils/employeeCsvImport";
 import { downloadEmployeeCsv } from "../../../../utils/employeeCsvExport";
 import { successToast, errorToast } from "../../../../utils/ToastControllers";
 import { getEmployeeStatus } from "../../../../utils/employeeStatus";
 import "../../../../utils/employeeDisplay";
+function assignmentOptions(employees, idField, labelField) {
+  const options = new Map();
+  for (const employee of employees) {
+    if (employee[idField] == null) continue;
+    const value = String(employee[idField]);
+    const option = options.get(value) || { value, label: employee[labelField] || value, count: 0 };
+    option.count += 1;
+    options.set(value, option);
+  }
+  return [...options.values()].sort((a, b) => a.label.localeCompare(b.label));
+}
+
 export function useEmployeeData() {
   const csvInputRef = useRef(null);
   const [employees, setEmployees] = useState([]);
@@ -18,12 +31,26 @@ export function useEmployeeData() {
   const [filterStatus, setFilterStatus] = useState(new Set());
   const [filterDept, setFilterDept] = useState(new Set());
   const [filterType, setFilterType] = useState(new Set());
+  const [filterBranch, setFilterBranch] = useState(new Set());
+  const [filterDesignation, setFilterDesignation] = useState(new Set());
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
   const refreshEmployees = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await listEmployees({ limit: 500 });
-      setEmployees(data);
+      const [{ data, meta }, offices] = await Promise.all([
+        listEmployees({ limit: 100 }),
+        listOffices().catch(() => []),
+      ]);
+      const allEmployees = [...data];
+      for (let page = 2; page <= (meta?.totalPages || 1); page += 1) {
+        const result = await listEmployees({ page, limit: 100 });
+        allEmployees.push(...result.data);
+      }
+      const branchNames = new Map(offices.map((office) => [String(office.office_id), office.office_name]));
+      setEmployees(allEmployees.map((employee) => ({
+        ...employee,
+        branch_name: branchNames.get(String(employee.office_id)) || employee.location,
+      })));
     } catch (err) {
       errorToast(getErrorMessage(err, ERR.LOAD_FAILED("employee list")));
     } finally {
@@ -75,6 +102,8 @@ export function useEmployeeData() {
     if (filterType.size > 0) {
       list = list.filter((e) => filterType.has(e.employee_type || "Full-Time"));
     }
+    if (filterBranch.size) list = list.filter((e) => filterBranch.has(String(e.office_id)));
+    if (filterDesignation.size) list = list.filter((e) => filterDesignation.has(String(e.designation_id)));
     const q = search.trim().toLowerCase();
     if (q) {
       list = list.filter((e) => {
@@ -90,12 +119,16 @@ export function useEmployeeData() {
       });
     }
     return list;
-  }, [employees, search, filterStatus, filterDept, filterType]);
-  const activeFilterCount = filterStatus.size + filterDept.size + filterType.size;
+  }, [employees, search, filterStatus, filterDept, filterType, filterBranch, filterDesignation]);
+  const activeFilterCount = filterStatus.size + filterDept.size + filterType.size + filterBranch.size + filterDesignation.size;
+  const branchOptions = useMemo(() => assignmentOptions(employees, "office_id", "branch_name"), [employees]);
+  const designationOptions = useMemo(() => assignmentOptions(employees, "designation_id", "designation_name"), [employees]);
   const clearAllFilters = useCallback(() => {
     setFilterStatus(new Set());
     setFilterDept(new Set());
     setFilterType(new Set());
+    setFilterBranch(new Set());
+    setFilterDesignation(new Set());
     setSearch("");
   }, []);
   const activePills = useMemo(() => {
@@ -121,8 +154,20 @@ export function useEmployeeData() {
         remove: () => setFilterType((s) => { const n = new Set(s); n.delete(v); return n; }),
       })
     );
+    for (const [label, options, selection, setSelection] of [
+      ["Location", branchOptions, filterBranch, setFilterBranch],
+      ["Designation", designationOptions, filterDesignation, setFilterDesignation],
+    ]) {
+      for (const value of selection) {
+        pills.push({
+          id: `${label}:${value}`,
+          label: `${label}: ${options.find((option) => option.value === value)?.label || value}`,
+          remove: () => setSelection((current) => new Set([...current].filter((item) => item !== value))),
+        });
+      }
+    }
     return pills;
-  }, [filterStatus, filterDept, filterType]);
+  }, [filterStatus, filterDept, filterType, branchOptions, filterBranch, designationOptions, filterDesignation]);
   const handleCsvImport = useCallback(
     (e) => {
       const file = e.target.files?.[0];
@@ -172,12 +217,15 @@ export function useEmployeeData() {
       { id: "status", label: "Status", options: statusOptions, selected: filterStatus, onChange: setFilterStatus },
       { id: "dept", label: "Department", options: deptOptions, selected: filterDept, onChange: setFilterDept },
       { id: "type", label: "Employee Type", options: typeOptions, selected: filterType, onChange: setFilterType },
+      { id: "branch", label: "Location", options: branchOptions, selected: filterBranch, onChange: setFilterBranch },
+      { id: "designation", label: "Designation", options: designationOptions, selected: filterDesignation, onChange: setFilterDesignation },
     ],
-    [statusOptions, deptOptions, typeOptions, filterStatus, filterDept, filterType]
+    [statusOptions, deptOptions, typeOptions, filterStatus, filterDept, filterType, branchOptions, filterBranch, designationOptions, filterDesignation]
   );
   return {
     csvInputRef,
     employees,
+    refreshEmployees,
     loading,
     viewMode,
     setViewMode,

@@ -7,6 +7,7 @@
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "test": "node --test \"src/**/*.test.js\"",
+    "db:seed:enterprise-demo": "node src/database/seedEnterpriseDemo.js",
     "rbac:provision-super-admin": "node src/database/provisionSuperAdmin.js",
     "db:init": "node src/database/runSql.js schema.sql procedures.sql seed.sql migration_063_training_assets.sql migration_064_asset_management_workflows.sql",
     "db:procedures": "node src/database/runSql.js procedures.sql",
@@ -28,7 +29,10 @@
     "db:migrate:071": "node src/database/runSql.js migration_071_recurring_interviewer_availability.sql",
     "db:migrate:072": "node src/database/runSql.js migration_072_company_branch_foundation.sql",
     "db:migrate:073": "node src/database/runSql.js migration_073_enterprise_rbac.sql",
-    "db:migrate:074": "node src/database/runSql.js migration_074_joining_token_collation.sql"
+    "db:migrate:074": "node src/database/runSql.js migration_074_joining_token_collation.sql",
+    "db:migrate:075": "node src/database/runSql.js migration_075_position_headcount.sql",
+    "db:migrate:076": "node src/database/runSql.js migration_076_requisition_approvals.sql",
+    "db:migrate:077": "node src/database/runSql.js migration_077_requisition_postings.sql"
   },
   "license": "MIT",
   "dependencies": {

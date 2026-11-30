@@ -13,6 +13,14 @@ const { hasScopeAccess } = require('../utils/accessScope');
 const accessControlService = require('../services/accessControl.service');
 const base = createCrudController(employeeService, { entityName: 'Employee' });
 
+function parseEmployeeFilter(value, name) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1) {
+    throw ApiError.badRequest(`${name} must be a positive integer`);
+  }
+  return Number(value);
+}
+
 async function filterEmployeesByCompany(rows, companyId, user) {
   if (companyId === null) return rows;
   if (!user?.enterpriseRbac && !user?.roleIds?.length && user?.roleName !== 'Reporting Manager') {
@@ -61,13 +69,22 @@ async function filterEmployeesByCompany(rows, companyId, user) {
 const list = asyncHandler(async (req, res) => {
   const { page, limit, offset } = getPagination(req.query);
   const { department, status, search } = req.query;
-  const reporting_to = req.user.roleName === 'Reporting Manager' ? req.user.employeeId : undefined;
+  const managerId = parseEmployeeFilter(req.query.managerId, 'managerId');
+  if (req.user.roleName === 'Reporting Manager' && !req.user.roleIds?.length
+      && managerId !== undefined && managerId !== Number(req.user.employeeId)) {
+    throw ApiError.forbidden('You can only filter by your own direct reports');
+  }
+  const reporting_to = managerId ?? (req.user.roleName === 'Reporting Manager' ? req.user.employeeId : undefined);
+  const branchId = parseEmployeeFilter(req.query.locationId, 'locationId');
+  const departmentId = parseEmployeeFilter(req.query.departmentId, 'departmentId');
+  const designationId = parseEmployeeFilter(req.query.designationId, 'designationId');
   const companyId = resolveCompanyScope(req.user, req.query.company_id);
   const allowedEmployeeIds = companyId === null
     ? undefined
     : [...await accessControlService.getAllowedEmployeeIds(req.user, companyId)];
   const { rows, total } = await employeeService.list({
-    department, status, search, reporting_to, limit, offset, companyId, allowedEmployeeIds,
+    department: departmentId ?? department, status, search, reporting_to,
+    branchId, designationId, limit, offset, companyId, allowedEmployeeIds,
   });
   new ApiResponse(200, rows, 'Employee list fetched', buildMeta({ page, limit, total })).send(res);
 });
@@ -272,7 +289,21 @@ const myTeam = asyncHandler(async (req, res) => {
   new ApiResponse(200, { ...data, manager, teammates }, 'My team fetched').send(res);
 });
 const changeRole = asyncHandler(async (req, res) => {
-  throw new ApiError(410, 'Use the scoped access-control role assignment endpoint');
+  const employeeId = Number(req.params.id);
+  if (!Number.isSafeInteger(employeeId) || employeeId < 1) throw ApiError.badRequest('Invalid employee ID');
+  if (!isPlatformAdmin(req.user) && !req.transferUser) throw ApiError.forbidden('Company administrator access is required');
+  const data = await accessControlService.assignEmployeeRole(req.transferUser ?? req.user, employeeId, req.body.roleId, {
+    ip: req.ip, userAgent: req.get('user-agent'),
+  });
+  new ApiResponse(200, data, 'Employee role assigned').send(res);
+});
+const updateJobTitle = asyncHandler(async (req, res) => {
+  const employeeId = Number(req.params.id);
+  if (!Number.isSafeInteger(employeeId) || employeeId < 1) throw ApiError.badRequest('Invalid employee ID');
+  await assertCompanyEmployee(req.transferUser ?? req.user, employeeId);
+  const { emp_job_title } = req.body;
+  await employeeService.update(employeeId, { emp_job_title });
+  new ApiResponse(200, { employee_id: employeeId, emp_job_title }, 'Employee job title updated').send(res);
 });
 const listRoles = asyncHandler(async (req, res) => {
   const roles = await employeeService.listRoles();
@@ -282,11 +313,23 @@ const listWithRoles = asyncHandler(async (req, res) => {
   const employees = await employeeService.listEmployeesWithRoles();
   const companyId = resolveCompanyScope(req.user, req.query.company_id);
   const rows = await filterEmployeesByCompany(employees, companyId, req.user);
+  const ids = rows.map((row) => row.employee_id);
+  if (ids.length) {
+    const assigned = await query(
+      `SELECT u.employee_id, r.role_id, r.role_name FROM users u
+        JOIN user_roles a ON a.user_id = u.user_id AND a.is_active = 1
+        JOIN roles r ON r.role_id = a.role_id
+       WHERE u.employee_id IN (?)
+       ORDER BY a.updated_at, a.user_role_id`, [ids]
+    );
+    const byEmployee = new Map(assigned.map(({ employee_id, ...role }) => [Number(employee_id), role]));
+    for (const row of rows) Object.assign(row, byEmployee.get(Number(row.employee_id)));
+  }
   new ApiResponse(200, rows, 'Employees with roles fetched').send(res);
 });
 
 const assignBranch = asyncHandler(async (req, res) => {
-  const result = await officeService.assignEmployee(req.user, req.params.id, req.body);
+  const result = await officeService.assignEmployee(req.transferUser ?? req.user, req.params.id, req.body);
   new ApiResponse(200, result, 'Employee branch assignment updated').send(res);
 });
 
@@ -309,6 +352,7 @@ module.exports = {
   directory,
   myTeam,
   changeRole,
+  updateJobTitle,
   listRoles,
   listWithRoles,
   assignBranch,

@@ -35,8 +35,9 @@ class EmployeeService extends BaseService {
     const results = await callProcedure('sp_get_org_chart()');
     return results[0] ?? results;
   }
-  async list({ department, status, search, reporting_to, limit, offset, companyId, allowedEmployeeIds } = {}) {
+  async list({ department, status, search, reporting_to, branchId, designationId, limit, offset, companyId, allowedEmployeeIds } = {}) {
     const scoped = companyId != null;
+    const filterBeforePagination = scoped || allowedEmployeeIds || branchId != null || designationId != null;
     const results = await callProcedure(
       'sp_list_employees(?, ?, ?, ?, ?, ?)',
       [
@@ -44,8 +45,8 @@ class EmployeeService extends BaseService {
         status       ?? null,
         search       ?? null,
         reporting_to ?? null,
-        scoped || allowedEmployeeIds ? null : (limit != null ? Number(limit) : null),
-        scoped || allowedEmployeeIds ? null : (limit != null ? Number(offset || 0) : null),
+        filterBeforePagination ? null : (limit != null ? Number(limit) : null),
+        filterBeforePagination ? null : (limit != null ? Number(offset || 0) : null),
       ]
     );
     let rows = results[0] ?? [];
@@ -65,7 +66,9 @@ class EmployeeService extends BaseService {
       const allowedIds = new Set(allowedEmployeeIds.map(Number));
       rows = rows.filter((employee) => allowedIds.has(Number(employee.employee_id)));
     }
-    if (scoped || allowedEmployeeIds) {
+    if (branchId != null) rows = rows.filter((employee) => Number(employee.office_id) === branchId);
+    if (designationId != null) rows = rows.filter((employee) => Number(employee.designation_id) === designationId);
+    if (filterBeforePagination) {
       total = rows.length;
       const start = Math.max(0, Number(offset) || 0);
       rows = limit != null ? rows.slice(start, start + Number(limit)) : rows;
